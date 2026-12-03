@@ -868,7 +868,18 @@ function PostCard({ post, currentUser, onDelete, onPaperSelect }: { post: Commun
           </div>
           <div>
             <h4 className="text-[15px] font-bold text-foreground leading-none">{post.author?.name || 'Researcher'}</h4>
-            <span className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider mt-1 block">{post.author?.role || 'STUDENT'}</span>
+            <div className="flex items-center gap-2 mt-1">
+              <span className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider">{post.author?.role || 'STUDENT'}</span>
+              {post.isE2EE && (
+                <span
+                  className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-600 dark:text-emerald-400"
+                  title="End-to-end encrypted (AES-256-GCM)"
+                >
+                  <Lock className="w-3 h-3" />
+                  E2EE
+                </span>
+              )}
+            </div>
           </div>
         </div>
         <div className="relative">

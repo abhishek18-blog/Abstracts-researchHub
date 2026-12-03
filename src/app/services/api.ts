@@ -3,6 +3,8 @@
 // Centralized API client for all backend communication
 // ──────────────────────────────────────────────────────────────────────────────
 
+import { encryptionService } from './encryptionService';
+
 const VITE_API_URL = import.meta.env.VITE_API_URL || (import.meta.env.PROD ? 'https://abstracts-researchhub.onrender.com' : '');
 export const BASE_URL = VITE_API_URL ? `${VITE_API_URL.replace(/\/$/, '')}/api` : '/api';
 
@@ -307,6 +309,7 @@ export interface CommunityPost {
   papers?: { id: string; title: string; authors: string[]; year: string; citations: number }[];
   paper?: { id: string; title: string; authors: string[]; year: string; citations: number }; // backward compat: old backend returns single paper
   likes: number;
+  isE2EE?: boolean;
   author?: { name: string; avatar_initials: string; avatar_url?: string; role: string };
   created_at: string;
 }
@@ -318,7 +321,14 @@ export const communityApi = {
     ).toString();
     return request<Community[]>(`/community${qs ? '?' + qs : ''}`);
   },
-  getById: (id: string) => request<Community>(`/community/${id}`),
+  getById: async (id: string) => {
+    const res = await request<Community>(`/community/${id}`);
+    if (res.success && res.data?.posts?.length) {
+      const targetCommunityId = res.data.id || res.data._id || id;
+      res.data.posts = await encryptionService.decryptCommunityPosts(res.data.posts, targetCommunityId);
+    }
+    return res;
+  },
   // ✅ NEW: calls PUT /community/:id to save admin edits (cover photo, link, guidelines) to the database
   update: (id: string, data: { cover_photo?: string; link?: string; guidelines_link?: string }) =>
     request<Community>(`/community/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
@@ -327,18 +337,26 @@ export const communityApi = {
     request<Community>('/community', { method: 'POST', body: JSON.stringify(data) }),
   join: (id: string) => request<{ message: string; status?: string }>(`/community/${id}/join`, { method: 'POST' }),
   leave: (id: string) => request<void>(`/community/${id}/leave`, { method: 'DELETE' }),
-  createPost: (id: string, content: string, paper_ids?: string[]) =>
-    request<CommunityPost>(`/community/${id}/posts`, {
+  createPost: async (id: string, content: string, paper_ids?: string[]) => {
+    const encryptedContent = await encryptionService.encryptCommunityMessage(content, id);
+    const res = await request<CommunityPost>(`/community/${id}/posts`, {
       method: 'POST',
       body: JSON.stringify({ 
-        content, 
+        content: encryptedContent, 
         paper_ids,  // NEW format: array of paper IDs (for updated backend)
         // BACKWARD COMPAT: old backends only understand a single paper_id field.
         // We send the first selected paper as paper_id so it still works on Render/Vercel
         // even if they haven't deployed the new backend yet.
         paper_id: paper_ids && paper_ids.length > 0 ? paper_ids[0] : undefined
       }),
-    }),
+    });
+    if (res.success && res.data && encryptionService.isEncrypted(res.data.content)) {
+      const targetCommunityId = res.data.community_id || id;
+      const decrypted = await encryptionService.decryptCommunityMessage(res.data.content, targetCommunityId);
+      res.data = { ...res.data, content: decrypted, isE2EE: true };
+    }
+    return res;
+  },
   deletePost: (communityId: string, postId: string) =>
     request<void>(`/community/${communityId}/posts/${postId}`, { method: 'DELETE' }),
   getJoinRequests: (id: string) => request<JoinRequest[]>(`/community/${id}/requests`),
