@@ -1,0 +1,123 @@
+================================================================================
+           ABSTRACTS — QUICK & SIMPLE INTERVIEW CHEATSHEET
+================================================================================
+
+--------------------------------------------------------------------------------
+1. SIMPLE 30-SECOND PITCH (Say this when asked "Tell me about your project")
+--------------------------------------------------------------------------------
+"I built 'Abstracts', a full-stack web app that helps researchers and students 
+discover, organize, and discuss academic papers.
+
+My main contributions were:
+
+
+Topic 1: JWT & Auth Security (How to explain it in 60 seconds)
+The 3-Step Formula:
+The Flow: "I implemented a dual authentication system supporting standard email/password and Google OAuth."
+The Mechanism: "When a user logs in, passwords are verified using bcrypt (10 rounds). If valid, the backend signs a stateless JWT containing the user ID with a 7-day expiration."
+The Security Angle (The "Standout" part):
+
+*"Rather than just storing the JWT in localStorage—which is vulnerable to XSS attacks—I implemented a defense-in-depth approach:
+
+We deliver the token in an HttpOnly, SameSite, Secure cookie so JavaScript cannot access it directly.
+Added Account Lockout Defense: after 5 consecutive failed login attempts, the account temporarily locks to protect against brute-force attacks and prevent bcrypt CPU exhaustion.
+Role allowlisting prevents clients from escalating their own privileges during signup."*
+Likely Follow-Up Questions & Quick Answers:
+Q: Why HttpOnly cookies instead of localStorage?
+A: If a third-party package or dependency has a malicious XSS vulnerability, scripts can read localStorage.getItem('token'). HttpOnly cookies cannot be accessed by JavaScript at all.
+Q: How does logout work with stateless JWTs?
+A: The backend clears the HttpOnly cookie with an immediate expiration timestamp, and the client removes any in-memory state.
+Topic 2: AI Paper Suggestion Engine (How to explain it in 60 seconds)
+The 3-Step Formula:
+The Problem: "Users searching for papers often get overwhelmed or don't know the exact academic terminology to search for."
+The Implementation:
+
+"I integrated the Groq API (using openai/gpt-oss-120b) to provide sub-second contextual recommendations based on the user's research topic and past reading history."
+
+The Engineering Depth (The "Standout" part):
+
+*"Instead of receiving unstructured text that is hard to render, I used strict JSON Schema Mode (response_format: { type: 'json_object' }).
+
+The model outputs a clean conversational explanation plus an array of exact paper titles (queries).
+These queries are then automatically fed into our Semantic Scholar search engine to render clickable, real-world paper cards.
+For high availability, I built an automated multi-tier fallback pipeline across models and fall back to Google Gemini if Groq ever faces downtime or rate limits."*
+
+
+
+
+
+
+1. Secure Auth: Built a dual login system (Email/Password + Google OAuth) using 
+   JWTs in HttpOnly cookies and account lockout protection against brute-force.
+2. AI Recommendations: Built an AI assistant using Groq that suggests papers in 
+   sub-seconds using structured JSON mode and automated model fallbacks.
+3. API Integration: Integrated Semantic Scholar and OpenAlex with in-memory caching 
+   to handle rate limits and service downtime."
+
+
+
+
+
+--------------------------------------------------------------------------------
+2. QUESTIONS ON "SECURE AUTH" (Short Answers)
+--------------------------------------------------------------------------------
+
+Q1: "Why did you use HttpOnly cookies instead of localStorage?"
+A:  "LocalStorage can be stolen by malicious JavaScript during an XSS attack. 
+    HttpOnly cookies cannot be accessed by JavaScript at all, making the token safe."
+
+Q2: "How does the account lockout work?"
+A:  "If a user fails login 5 times in a row, the account locks for 15 minutes. 
+    During this time, the server rejects requests immediately without running bcrypt, 
+    stopping brute-force attacks and protecting CPU."
+
+Q3: "How does Google login work with your JWT?"
+A:  "The frontend gets a Google token, our backend verifies it using Firebase Admin SDK, 
+    finds or creates the user in MongoDB, and issues our own JWT. All downstream routes 
+    treat email users and Google users identically."
+
+--------------------------------------------------------------------------------
+3. QUESTIONS ON "AI RECOMMENDATIONS" (Short Answers)
+--------------------------------------------------------------------------------
+
+Q4: "How does the AI suggest papers without hallucinating?"
+A:  "We ask the AI in structured JSON mode for a list of exact paper titles. 
+    Then our backend searches those titles in real academic databases (Semantic Scholar). 
+    The user only sees real papers with verified DOIs and authors."
+
+Q5: "Why did you choose Groq?"
+A:  "Speed. Groq runs on LPUs and generates responses in under one second, 
+    giving users instant recommendations without waiting."
+
+Q6: "What happens if a Groq model gets deprecated or rate-limited?"
+A:  "I built an automatic fallback pipeline. If the primary model fails, the backend 
+    instantly retries with secondary models (gpt-oss-20b, qwen3.8-27b), and finally 
+    falls back to Google Gemini."
+
+--------------------------------------------------------------------------------
+4. QUESTIONS ON "API INTEGRATION" (Short Answers)
+--------------------------------------------------------------------------------
+
+Q7: "How did you handle external API rate limits?"
+A:  "I added an in-memory cache with TTL. When a user repeats a search, the backend 
+    returns cached results instantly in 2ms without calling the external API."
+
+Q8: "What happens if Semantic Scholar is down?"
+A:  "The backend catches the error and automatically queries OpenAlex as a fallback. 
+    Both responses are converted into the same format, so the frontend never breaks."
+
+--------------------------------------------------------------------------------
+5. GENERAL ARCHITECTURE QUESTIONS (Short Answers)
+--------------------------------------------------------------------------------
+
+Q9: "Why MongoDB instead of SQL?"
+A:  "Academic paper data is irregular—some papers have DOIs, abstracts, and authors, 
+    while others don't. MongoDB lets us store these flexible JSON documents directly 
+    without needing 5 normalized tables and complex JOINs."
+
+Q10: "What was a technical challenge you faced?"
+A:  "When users typed fast in the search bar, older slower requests would finish 
+    after newer ones and overwrite the screen with stale results. I used React 
+    and AbortController to automatically cancel previous in-flight requests on 
+    every new keystroke, eliminating race conditions."
+================================================================================

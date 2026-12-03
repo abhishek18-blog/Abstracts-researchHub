@@ -1,0 +1,265 @@
+================================================================================
+                    PROJECT Q&A & TECHNICAL CHALLENGES
+                               "ABSTRACTS"
+================================================================================
+
+This document covers all key questions asked in technical interviews and project 
+presentations: from project purpose and tech stack to real architectural 
+challenges faced and future improvements.
+
+--------------------------------------------------------------------------------
+TABLE OF CONTENTS
+--------------------------------------------------------------------------------
+1. What is the project about?
+2. What problem does it solve?
+3. Why did you choose this project?
+4. Which technologies did you use?
+5. Explain the architecture / workflow.
+6. What was your individual contribution?
+7. What challenges did you face? (Technical deep-dive)
+8. What improvements can be made? (Future scope)
+================================================================================
+
+
+================================================================================
+1. WHAT IS THE PROJECT ABOUT?
+================================================================================
+"Abstracts" is an AI-powered academic discovery, organization, and discussion 
+platform designed for researchers, students, and academics.
+
+It brings together:
+- Live Search across 200M+ research papers via Semantic Scholar and OpenAlex.
+- AI Research Assistant powered by Groq LPUs for sub-second paper summaries, 
+  concept explanations, and contextual paper suggestions.
+- Personal Library & Workspace to save papers, organize them into named projects, 
+  and track reading progress (0–100%).
+- Research Communities where members discuss research domains, share papers, 
+  and exchange insights.
+
+
+================================================================================
+2. WHAT PROBLEM DOES IT SOLVE?
+================================================================================
+Academic research is traditionally scattered and inefficient:
+
+1. Information Overload & Fragmentation:
+   - Researchers have to search across multiple disparate databases (Google Scholar, 
+     ArXiv, PubMed, publisher websites) with varying interfaces and paywalls.
+   - Abstracts provides a unified search interface accessing multiple academic graphs 
+     in one place with instant open-access PDF links.
+
+2. Dense Academic Terminology & Reading Friction:
+   - Understanding complex formulas and dense abstracts takes significant time.
+   - The integrated AI assistant explains difficult concepts in plain language and 
+     summarizes papers in sub-seconds.
+
+3. Disjointed Organization & Collaboration:
+   - Bookmarks, PDF folders, reading lists, and student group discussions happen in 
+     separate tools (browser bookmarks, local folders, WhatsApp/Discord).
+   - Abstracts unifies bookmarking, reading progress tracking, project workspaces, 
+     and discussion hubs into one seamless platform.
+
+
+================================================================================
+3. WHY DID YOU CHOOSE THIS PROJECT?
+================================================================================
+1. Real-World Need: As a student and developer, exploring research papers often 
+   felt fragmented and slow. Existing platforms like Google Scholar offer raw 
+   search but lack built-in AI assistance, reading trackers, and collaborative 
+   workspaces.
+2. Full-Stack Engineering Challenge: The project provided an ideal opportunity 
+   to tackle real engineering challenges:
+   - Integrating third-party external APIs with strict rate limits and failovers.
+   - Building sub-second AI inference pipelines using modern LPU hardware (Groq).
+   - Architecting production-grade security (HttpOnly auth cookies, brute-force 
+     lockout, SSRF and XSS protection).
+   - Optimizing database queries and network efficiency in React.
+
+
+================================================================================
+4. WHICH TECHNOLOGIES DID YOU USE?
+================================================================================
+FRONTEND:
+- React 18: Component-based UI with hooks.
+- TypeScript: End-to-end type safety for API contracts and component props.
+- Vite: Next-generation fast frontend bundler and development server.
+- Tailwind CSS: Modern utility-first styling with dark/light theme support.
+- Lucide React & Radix UI: Accessible UI primitives and icons.
+- Recharts: Interactive charts for reading activity and citation analytics.
+
+BACKEND:
+- Node.js & Express: Non-blocking, asynchronous REST API architecture.
+- MongoDB Atlas & Mongoose: Flexible document database for polymorphic paper metadata.
+
+AI INFRASTRUCTURE:
+- Groq SDK: Ultra-fast LPUs running open-weight models (openai/gpt-oss-120b, 
+  openai/gpt-oss-20b, qwen/qwen3.8-27b) with structured JSON Schema output.
+- Google Generative AI (Gemini): Cloud fallback provider for high availability.
+
+EXTERNAL APIS:
+- Semantic Scholar API: Academic knowledge graph (citations, authors, DOIs).
+- OpenAlex API: Open global catalog of 250M+ scholarly works.
+
+SECURITY & AUTHENTICATION:
+- JWT (jsonwebtoken): Stateless, digitally signed user session tokens.
+- Bcrypt (bcryptjs): Cryptographic password hashing (10 salt rounds).
+- Firebase Admin SDK: Server-side cryptographic verification of Google OAuth tokens.
+- Helmet: HTTP security headers (nosniff, X-Frame-Options, HSTS).
+- Express-Rate-Limit: Brute-force and API cost abuse protection.
+- xss Library: Input sanitization for stored community posts and chat messages.
+
+
+================================================================================
+5. EXPLAIN THE ARCHITECTURE / WORKFLOW
+================================================================================
+Abstracts follows a classic Three-Tier Client-Server Architecture:
+
+[ React 18 / Vite Frontend ]
+           │
+           │  HTTPS REST / JSON (JWT in HttpOnly Cookie)
+           ▼
+[ Express.js REST API Backend ]
+    ├── Security & Middleware (Helmet, Rate-Limiting, CORS, Auth Verification)
+    ├── Controllers (Auth, Search, AI, Papers, Projects, Community)
+    │
+    ├── Database: MongoDB Atlas (Users, SavedPapers, ReadingProgress, Projects, Chats)
+    │
+    ├── External Search Graph:
+    │     ├── Cache: In-Memory TTL Cache (<2ms response on repeat queries)
+    │     ├── Tier 1: OpenAlex API (Open, zero rate limits)
+    │     ├── Tier 2: Semantic Scholar Official API (with API Key)
+    │     └── Tier 3: Semantic Scholar Public API (Fallback)
+    │
+    └── AI Inference Engine:
+          ├── Primary: Groq LPU (gpt-oss-120b in JSON Schema Mode)
+          ├── Fallback 1: Groq gpt-oss-20b
+          ├── Fallback 2: Groq qwen3.8-27b
+          └── Fallback 3: Google Gemini API
+
+CORE USER WORKFLOW:
+1. Search Flow: User searches a topic -> Backend checks user-scoped in-memory cache 
+   -> On cache miss, queries OpenAlex / Semantic Scholar -> Reconstructs abstracts 
+   via Abstract Rescue Engine -> Normalizes data into clean JSON -> Renders paper cards.
+2. AI Chat & Suggestion Flow: User asks a question or requests suggestions -> Backend 
+   sends system prompt and context to Groq -> Model responds in under 1 second -> 
+   Suggested titles are automatically verified against real academic databases.
+3. Workspace Flow: User bookmarks a paper -> Compound unique index ensures no duplicates 
+   -> User sets reading progress (0-100%) or adds paper to a Project workspace.
+
+
+================================================================================
+6. WHAT WAS YOUR INDIVIDUAL CONTRIBUTION?
+================================================================================
+1. Production-Grade Auth & Security:
+   - Designed dual-path login: Email/Password (Bcrypt) and Google OAuth (Firebase Admin).
+   - Stored JWTs in HttpOnly, SameSite, Secure cookies to prevent XSS token theft.
+   - Built an Account Lockout mechanism (10 consecutive failed attempts = 30-min lock) 
+     evaluated before bcrypt to stop brute-force attacks and prevent CPU-exhaustion DoS.
+   - Enforced role allowlisting to prevent client-side privilege escalation.
+
+2. AI Recommendation & Chat Pipeline:
+   - Built a sub-second paper recommendation engine on Groq LPUs using strict JSON 
+     Schema mode (`response_format: { type: 'json_object' }`).
+   - Architected an automated multi-model fallback queue (gpt-oss-120b -> gpt-oss-20b 
+     -> qwen3.8-27b -> Google Gemini) ensuring 99.9% uptime.
+   - Solved the AI hallucination problem by feeding AI-generated titles into real 
+     academic APIs before displaying them.
+
+3. External API Resilience & Caching:
+   - Engineered a 3-tier academic search pipeline with user-scoped TTL caching.
+   - Built an Abstract Rescue Engine to recover missing abstracts via OpenAlex inverted 
+     index lookups and publisher metadata scraping.
+   - Implemented SSRF and ReDoS guards on all outgoing URLs and search regexes.
+
+4. Frontend Network Optimization & State Preservation:
+   - Added `AbortController` in React to cancel stale in-flight search requests, 
+     preventing race conditions when users type fast in the search bar.
+   - Implemented Keep-Alive tabs to preserve mounted component state and scroll 
+     position without redundant network fetches.
+
+
+================================================================================
+7. WHAT CHALLENGES DID YOU FACE? (TECHNICAL DEEP-DIVE)
+================================================================================
+
+CHALLENGE 1: Third-Party API Rate Limits (HTTP 429)
+- Problem: Semantic Scholar's free tier has strict rate limits. When multiple users 
+  searched or refreshed pages, requests failed with HTTP 429 (Too Many Requests).
+- How I Solved It:
+  1. Built a user-scoped in-memory cache with a 1-hour TTL. Repeated queries return 
+     in under 2ms without making any external network calls.
+  2. Implemented exponential backoff retries for transient 429 responses.
+  3. Built an automatic failover to OpenAlex (which has no strict rate limits) so users 
+     never experience search outages.
+
+CHALLENGE 2: Third-Party AI Model Deprecation & Uptime
+- Problem: Groq deprecated older Meta LLaMA models (`llama-3.3-70b-versatile` and 
+  `llama-3.1-8b-instant`), which caused the AI chat to return `model_not_found` errors.
+- How I Solved It:
+  1. Updated the controllers to active, supported models (`openai/gpt-oss-120b`, 
+     `openai/gpt-oss-20b`, and `qwen/qwen3.8-27b`).
+  2. Implemented an automated fallback loop: instead of relying on a single model, 
+     the backend loops through a prioritized queue of models. If the first fails, 
+     it tries the next, and finally falls back to Google Gemini, guaranteeing 99.9% uptime.
+
+CHALLENGE 3: Preventing AI Hallucinations in Research Recommendations
+- Problem: Large Language Models frequently invent fake research papers with non-existent 
+  titles, fake authors, and broken links.
+- How I Solved It:
+  1. Constrained the AI model to structured JSON mode outputting an array of paper titles.
+  2. Treated the AI output purely as search queries: our backend takes those titles 
+     and searches them in the real Semantic Scholar database.
+  3. The UI only renders verified papers that exist with real DOIs, citations, and 
+     active links.
+
+CHALLENGE 4: Search Race Conditions from Fast Typing (Frontend)
+- Problem: When users typed quickly in the search bar, older slower network requests 
+  would sometimes finish after newer faster requests, overwriting the screen with 
+  stale search results.
+- How I Solved It:
+  1. Integrated the native `AbortController` API inside React `useEffect` cleanups.
+  2. Whenever the user types a new character, any previous in-flight search request 
+     is immediately cancelled, saving bandwidth and ensuring only the latest query displays.
+
+CHALLENGE 5: XSS Vulnerabilities with JWTs & User-Generated Content
+- Problem: Storing JWT tokens in `localStorage` makes them accessible to any script 
+  running on the page (vulnerable to XSS). Furthermore, community posts could contain 
+  injected `<script>` tags.
+- How I Solved It:
+  1. Stored JWTs in `HttpOnly`, `SameSite: 'lax'`, `Secure` cookies, making them 
+     completely inaccessible to JavaScript.
+  2. Sanitized all user-submitted text (community posts, chat messages) using the 
+     `xss` library before saving to MongoDB.
+  3. Relied on React's automatic JSX variable escaping so user content is always 
+     rendered as plain strings, never raw executable HTML.
+
+
+================================================================================
+8. WHAT IMPROVEMENTS CAN BE MADE? (FUTURE SCOPE)
+================================================================================
+If given more time or scaling the platform for production:
+
+1. Distributed Caching with Redis:
+   - Currently, in-memory caching uses a Node.js `Map` inside the process.
+   - Improvement: Replace it with a centralized Redis instance so cached searches 
+     are shared across multiple clustered server instances and persist across restarts.
+
+2. Full-Text Vector Search & RAG (Retrieval-Augmented Generation):
+   - Currently, the AI answers general questions and summarizes abstracts.
+   - Improvement: Store paper embeddings in a vector database (e.g., Pinecone or 
+     MongoDB Atlas Vector Search) to allow users to upload full PDFs and chat with 
+     the entire paper using Retrieval-Augmented Generation (RAG).
+
+3. Real-Time Collaboration via WebSockets:
+   - Currently, community posts and join requests use REST polling.
+   - Improvement: Integrate Socket.io for instant real-time community chat, live 
+     discussions, and presence indicators ("User X is reading this paper").
+
+4. In-Browser PDF Annotation & Highlighting:
+   - Improvement: Embed a full PDF.js reader allowing users to highlight text directly 
+     inside the PDF viewer and sync their annotations to their cloud account.
+
+5. Automated CI/CD & End-to-End Testing:
+   - Improvement: Add GitHub Actions CI/CD pipeline with Playwright or Cypress for 
+     automated end-to-end testing of authentication, search, and bookmarking flows.
+================================================================================
