@@ -1,18 +1,5 @@
-import jwt from 'jsonwebtoken';
 import { User } from '../models/index.js';
-
-const JWT_SECRET = process.env.JWT_SECRET;
-
-const COOKIE_OPTIONS = {
-  httpOnly: true,
-  secure: process.env.NODE_ENV === 'production',
-  sameSite: process.env.NODE_ENV === 'production' ? 'none' : 'lax',
-  maxAge: 7 * 24 * 60 * 60 * 1000 // 7 days
-};
-
-const setAuthCookie = (res, token) => {
-  res.cookie('token', token, COOKIE_OPTIONS);
-};
+import { sendAuthSession } from './authController.js';
 
 // ─────────────────────────────────────────────
 // 📱 GOOGLE MOBILE LOGIN — Direct email lookup/creation in MongoDB
@@ -39,10 +26,7 @@ export const googleMobileLogin = async (req, res) => {
       await user.save();
     }
 
-    const jwtToken = jwt.sign({ id: user._id }, JWT_SECRET, { expiresIn: '7d' });
-    setAuthCookie(res, jwtToken);
-
-    res.json({ success: true, token: jwtToken, user });
+    sendAuthSession(res, user);
   } catch (error) {
     console.error('Google mobile login error:', error);
     res.status(500).json({ success: false, error: 'Google mobile login failed' });

@@ -1,16 +1,12 @@
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
-import rateLimit from 'express-rate-limit';
-import path from 'path';
-import fs from 'fs';
-import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 
 dotenv.config();
 
 import { initializeDatabase } from './database.js';
-import { authMiddleware, csrfProtection, errorHandler, requestLogger } from './middleware/index.js';
+import { ALLOWED_ORIGINS, authMiddleware, createRateLimiter, csrfProtection, errorHandler, requestLogger } from './middleware/index.js';
 
 import papersRoutes from './routes/papers.js';
 import projectsRoutes from './routes/projects.js';
@@ -21,9 +17,6 @@ import communityRoutes from './routes/community.js';
 import searchRoutes from './routes/search.js';
 import authRoutes from './routes/auth.js';
 import aiRoutes from './routes/ai.js';
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
 
 // Local disk file uploads are deprecated in production (Render filesystem is ephemeral)
 // External URLs & cloud storage are used for all assets
@@ -40,28 +33,13 @@ app.use(helmet({
   crossOriginResourcePolicy: { policy: "cross-origin" }
 }));
 
-const allowedOrigins = [
-  'http://localhost:5173',
-  'http://localhost:5174',
-  'http://localhost:3000',
-  process.env.FRONTEND_URL,
-  'https://abstracts-research-hub.vercel.app',
-].filter(Boolean);
-
 app.use(cors({
   origin: (origin, callback) => {
     // Allow requests with no origin (like mobile apps or curl requests)
     if (!origin) return callback(null, true);
 
-    const isAllowed = allowedOrigins.some(allowed => {
-      if (!allowed) return false;
-      // Remove trailing slash for comparison
-      const normalizedAllowed = allowed.replace(/\/$/, '');
-      const normalizedOrigin = origin.replace(/\/$/, '');
-      return normalizedAllowed === normalizedOrigin;
-    });
-
-    if (isAllowed || process.env.NODE_ENV === 'development') {
+    const normalizedOrigin = origin.replace(/\/$/, '');
+    if (ALLOWED_ORIGINS.includes(normalizedOrigin) || process.env.NODE_ENV === 'development') {
       callback(null, true);
     } else {
       callback(new Error('Not allowed by CORS'));
@@ -88,32 +66,14 @@ app.set('trust proxy', 1);
 
 // ─── Rate Limiting ───────────────────────────────────────────────
 // [SECURITY - H1]: Global limiter: 200 req / 15 min per IP across all API routes
-const globalLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000, // 15 minutes in milliseconds
-  max: 200,                  // Limit each IP to 200 requests per 15 minutes
-  standardHeaders: true,     // Send standard rate limit headers in HTTP responses
-  legacyHeaders: false,      // Disable X-RateLimit-* headers
-  message: { success: false, error: 'Too many requests, please try again later.' },
-});
+const globalLimiter = createRateLimiter(15 * 60 * 1000, 200, 'Too many requests, please try again later.');
 
 // [SECURITY - H1 + H2]: Stricter limiter for paper search (public, unauthenticated)
 // Prevents burning of the official Semantic Scholar API key (1 req/sec limit)
-const searchLimiter = rateLimit({
-  windowMs: 60 * 1000,  // 1 minute window
-  max: 30,              // 30 search requests per minute per IP
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { success: false, error: 'Too many search requests, please slow down.' },
-});
+const searchLimiter = createRateLimiter(60 * 1000, 30, 'Too many search requests, please slow down.');
 
 // [SECURITY - H1]: Strict limiter for AI routes to prevent Groq API cost abuse
-const aiLimiter = rateLimit({
-  windowMs: 60 * 1000,  // 1 minute window
-  max: 10,              // 10 AI requests per minute per IP
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { success: false, error: 'AI rate limit reached. Please wait a moment.' },
-});
+const aiLimiter = createRateLimiter(60 * 1000, 10, 'AI rate limit reached. Please wait a moment.');
 
 app.use('/api/', globalLimiter);
 app.use('/api/search', searchLimiter);

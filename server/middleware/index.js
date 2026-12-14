@@ -1,4 +1,5 @@
 import jwt from 'jsonwebtoken';
+import rateLimit from 'express-rate-limit';
 
 // [SECURITY - C2]: Fail loudly if JWT_SECRET is not set.
 // Using a fallback secret ('fallback_secret_key') would let anyone forge valid tokens.
@@ -29,12 +30,14 @@ export function authMiddleware(req, res, next) {
   } 
   // Option B: Extract token from HttpOnly Cookie (XSS Protection)
   else if (req.headers.cookie) {
-    const parsedCookies = req.headers.cookie.split(';').reduce((acc, pair) => {
-      const [key, val] = pair.trim().split('=');
-      if (key && val) acc[key] = decodeURIComponent(val);
-      return acc;
-    }, {});
-    token = parsedCookies.token;
+    const match = req.headers.cookie.match(/(?:^|;\s*)token=([^;]+)/);
+    if (match) {
+      try {
+        token = decodeURIComponent(match[1]);
+      } catch {
+        token = match[1];
+      }
+    }
   }
 
   // Allow public read access to paper search and community discovery
@@ -45,15 +48,12 @@ export function authMiddleware(req, res, next) {
 
   if (token) {
     try {
-      const decoded = jwt.verify(token, JWT_SECRET);
-      req.userId = decoded.id;
+      req.userId = jwt.verify(token, JWT_SECRET).id;
       return next();
-    } catch (err) {
-      if (isPublicRead) {
-        req.userId = null;
-        return next();
+    } catch {
+      if (!isPublicRead) {
+        return res.status(401).json({ success: false, error: 'Invalid or expired token' });
       }
-      return res.status(401).json({ success: false, error: 'Invalid or expired token' });
     }
   }
 
@@ -82,13 +82,25 @@ export function authMiddleware(req, res, next) {
 //    If `evil-website.com` sends a request, its Origin header will be `http://evil-website.com`,
 //    which fails this validation and is rejected with a 403 Forbidden.
 // ============================================================================
-const ALLOWED_ORIGINS = [
+export const ALLOWED_ORIGINS = [
   'http://localhost:5173',
+  'http://localhost:5174',
   'http://localhost:3000',
   'http://localhost:3001',
+  process.env.FRONTEND_URL,
   'https://abstracts-research-hub.vercel.app',
   'https://abstracts-researchhub.onrender.com'
-];
+]
+  .filter(Boolean)
+  .map(origin => origin.replace(/\/$/, ''));
+
+const extractOrigin = (value) => {
+  try {
+    return new URL(value).origin;
+  } catch {
+    return null;
+  }
+};
 
 export function csrfProtection(req, res, next) {
   // Safe methods (read-only) do not mutate state and do not require CSRF validation
@@ -96,26 +108,28 @@ export function csrfProtection(req, res, next) {
     return next();
   }
 
-  const origin = req.headers.origin;
-  const referer = req.headers.referer;
-
-  // Browser-initiated cross-site requests will ALWAYS include an Origin header.
-  if (origin) {
-    const isAllowed = ALLOWED_ORIGINS.some(allowed => origin.startsWith(allowed));
-    if (!isAllowed) {
-      console.warn(`🚨 [CSRF BLOCKED]: Request from unauthorized origin: ${origin}`);
-      return res.status(403).json({ success: false, error: 'CSRF validation failed: Unauthorized Origin' });
-    }
-  } else if (referer) {
-    const isAllowed = ALLOWED_ORIGINS.some(allowed => referer.startsWith(allowed));
-    if (!isAllowed) {
-      console.warn(`🚨 [CSRF BLOCKED]: Request from unauthorized referer: ${referer}`);
-      return res.status(403).json({ success: false, error: 'CSRF validation failed: Unauthorized Referer' });
+  const source = req.headers.origin || req.headers.referer;
+  if (source) {
+    const sourceOrigin = extractOrigin(source);
+    if (!sourceOrigin || !ALLOWED_ORIGINS.includes(sourceOrigin)) {
+      const sourceType = req.headers.origin ? 'Origin' : 'Referer';
+      console.warn(`🚨 [CSRF BLOCKED]: Request from unauthorized ${sourceType.toLowerCase()}: ${source}`);
+      return res.status(403).json({ success: false, error: `CSRF validation failed: Unauthorized ${sourceType}` });
     }
   }
 
   next();
 }
+
+export const createRateLimiter = (windowMs, max, error, extra = {}) =>
+  rateLimit({
+    windowMs,
+    max,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { success: false, error },
+    ...extra
+  });
 
 // Error handling middleware
 export function errorHandler(err, req, res, next) {

@@ -31,6 +31,9 @@ import admin from '../firebaseAdmin.js';
 // If missing, the server process intentionally halts at startup (in middleware/index.js)
 // to prevent booting an insecure application with an undefined secret.
 const JWT_SECRET = process.env.JWT_SECRET;
+const ALLOWED_ROLES = ['Student', 'Researcher', 'Professor'];
+const MAX_FAILED_ATTEMPTS = 10;
+const LOCK_TIME_MS = 30 * 60 * 1000;
 
 // ────────────────────────────────────────────────────────────────────────────
 // 🍪 COOKIE CONFIGURATION (XSS & SESSION SECURITY)
@@ -47,9 +50,13 @@ const COOKIE_OPTIONS = {
   maxAge: 7 * 24 * 60 * 60 * 1000                // 7-day session lifespan matching JWT expiration
 };
 
-// Helper: Sets the HttpOnly authentication cookie on the response
-const setAuthCookie = (res, token) => {
+const { maxAge: _cookieMaxAge, ...CLEAR_COOKIE_OPTIONS } = COOKIE_OPTIONS;
+
+// Helper: Mints a session JWT, sets the HttpOnly auth cookie, and sends the JSON response
+export const sendAuthSession = (res, user, status = 200) => {
+  const token = jwt.sign({ id: user._id }, JWT_SECRET || process.env.JWT_SECRET, { expiresIn: '7d' });
   res.cookie('token', token, COOKIE_OPTIONS);
+  return res.status(status).json({ success: true, token, user });
 };
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -86,11 +93,11 @@ export const register = async (req, res) => {
     // STEP 2: Role Allowlisting (Prevents Privilege Escalation)
     // A malicious user could send { role: 'admin' } in the JSON body.
     // We enforce an explicit allowlist so only non-administrative roles can be self-assigned.
-    const ALLOWED_ROLES = ['Student', 'Researcher', 'Professor'];
     const safeRole = ALLOWED_ROLES.includes(role) ? role : 'Student';
+    const normalizedEmail = email.toLowerCase().trim();
 
     // STEP 3: Check For Duplicate Accounts
-    const existing = await User.findOne({ email: email.toLowerCase().trim() });
+    const existing = await User.findOne({ email: normalizedEmail });
     if (existing) {
       return res.status(400).json({ success: false, error: 'User already exists' });
     }
@@ -103,21 +110,15 @@ export const register = async (req, res) => {
     // STEP 5: Persist New User Document
     const user = new User({
       name,
-      email: email.toLowerCase().trim(),
+      email: normalizedEmail,
       password: hashedPassword,
       role: safeRole,
-      avatar_initials: avatar_initials || (name ? name.substring(0, 2).toUpperCase() : 'U')
+      avatar_initials: avatar_initials || name.substring(0, 2).toUpperCase()
     });
     await user.save();
 
-    // STEP 6: Mint JWT Token (Stateless Session)
-    // Payload contains minimal claim (user ID) to keep token lightweight.
-    const token = jwt.sign({ id: user._id }, JWT_SECRET, { expiresIn: '7d' });
-
-    // STEP 7: Set Secure HttpOnly Cookie
-    setAuthCookie(res, token);
-
-    res.status(201).json({ success: true, token, user });
+    // STEP 6: Mint JWT Token & Set Secure HttpOnly Cookie
+    sendAuthSession(res, user, 201);
   } catch (error) {
     console.error('Registration error:', error);
     res.status(500).json({ success: false, error: 'Registration failed' });
@@ -197,22 +198,20 @@ export const login = async (req, res) => {
     // STEP 4: Handle Authentication Failure & Increment Lockout Counter
     if (!isMatch) {
       user.failed_login_attempts = (user.failed_login_attempts || 0) + 1;
+      const isLocked = user.failed_login_attempts >= MAX_FAILED_ATTEMPTS;
 
-      const MAX_FAILED_ATTEMPTS = 10;
-      const LOCK_TIME_MS = 30 * 60 * 1000; // 30-minute lockout window
-
-      if (user.failed_login_attempts >= MAX_FAILED_ATTEMPTS) {
+      if (isLocked) {
         user.lock_until = new Date(Date.now() + LOCK_TIME_MS);
-        await user.save();
         console.warn(`🚨 [SECURITY ALERT - ACCOUNT LOCKED]: ${user.email} locked until ${user.lock_until.toISOString()}`);
-        return res.status(423).json({
-          success: false,
-          error: 'Account is temporarily locked due to 10 consecutive failed login attempts. Please try again in 30 minutes.'
-        });
       }
 
       await user.save();
-      return res.status(401).json({ success: false, error: 'Invalid credentials' });
+      return res.status(isLocked ? 423 : 401).json({
+        success: false,
+        error: isLocked
+          ? 'Account is temporarily locked due to 10 consecutive failed login attempts. Please try again in 30 minutes.'
+          : 'Invalid credentials'
+      });
     }
 
     // STEP 5: Successful Authentication — Reset Security Lockout Counters
@@ -221,10 +220,7 @@ export const login = async (req, res) => {
     await user.save();
 
     // STEP 6: Mint Fresh Session JWT & Set HttpOnly Cookie
-    const token = jwt.sign({ id: user._id }, JWT_SECRET, { expiresIn: '7d' });
-    setAuthCookie(res, token);
-
-    res.json({ success: true, token, user });
+    sendAuthSession(res, user);
   } catch (error) {
     console.error('Login error:', error);
     res.status(500).json({ success: false, error: 'Login failed' });
@@ -241,13 +237,9 @@ export const login = async (req, res) => {
 // - Stateless JWTs cannot be "destroyed" on the server without a Redis token blocklist.
 // - We achieve instant client logout by clearing the HttpOnly cookie with identical
 //   cookie options (domain, path, secure, sameSite), instructing the browser to discard it.
-export const logout = async (req, res) => {
-  try {
-    res.clearCookie('token', COOKIE_OPTIONS);
-    res.json({ success: true, message: 'Logged out successfully' });
-  } catch (error) {
-    res.status(500).json({ success: false, error: 'Logout failed' });
-  }
+export const logout = (req, res) => {
+  res.clearCookie('token', CLEAR_COOKIE_OPTIONS);
+  res.json({ success: true, message: 'Logged out successfully' });
 };
 
 
@@ -286,15 +278,15 @@ export const getMe = async (req, res) => {
 //   regardless of whether the email exists, preventing Account Enumeration attacks.
 export const forgotPassword = async (req, res) => {
   try {
-    const { email } = req.body;
-    const user = await User.findOne({ email });
+    const normalizedEmail = typeof req.body.email === 'string' ? req.body.email.toLowerCase().trim() : '';
+    const user = normalizedEmail ? await User.findOne({ email: normalizedEmail }).select('name') : null;
 
-    if (user && admin && admin.apps.length) {
+    if (user && admin.apps.length) {
       try {
-        await admin.auth().getUserByEmail(email);
+        await admin.auth().getUserByEmail(normalizedEmail);
       } catch (err) {
         if (err.code === 'auth/user-not-found') {
-          await admin.auth().createUser({ email, displayName: user.name });
+          await admin.auth().createUser({ email: normalizedEmail, displayName: user.name });
         } else {
           console.error("Firebase admin error:", err);
         }
@@ -352,10 +344,7 @@ export const googleLogin = async (req, res) => {
     }
 
     // Issue standard application JWT so downstream routes are uniform
-    const jwtToken = jwt.sign({ id: user._id }, JWT_SECRET, { expiresIn: '7d' });
-    setAuthCookie(res, jwtToken);
-
-    res.json({ success: true, token: jwtToken, user });
+    sendAuthSession(res, user);
   } catch (error) {
     console.error('Google login error:', error);
     res.status(401).json({ success: false, error: 'Failed to verify Google Token' });

@@ -1,7 +1,6 @@
 import express from 'express';
-import rateLimit from 'express-rate-limit';
 import { register, login, logout, getMe, forgotPassword, googleLogin, makeAdmin } from '../controllers/authController.js';
-import { authMiddleware } from '../middleware/index.js';
+import { authMiddleware, createRateLimiter } from '../middleware/index.js';
 import { googleMobileLogin } from '../controllers/mobileAuthController.js';
 
 const router = express.Router();
@@ -13,14 +12,12 @@ const router = express.Router();
 // `skipFailedRequests: false` ensures failed attempts count toward rate limit.
 // Per-account lockout logic is handled inside `login` controller in authController.js.
 // ============================================================================
-const authRateLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 5, // Limit each IP to 5 auth requests per `window`
-  skipFailedRequests: false, // Ensure failed attempts are counted against the limit
-  message: { success: false, error: 'Too many login attempts from this IP, please try again after 15 minutes' },
-  standardHeaders: true,
-  legacyHeaders: false,
-});
+const authRateLimiter = createRateLimiter(
+  15 * 60 * 1000,
+  5,
+  'Too many login attempts from this IP, please try again after 15 minutes',
+  { skipFailedRequests: false }
+);
 // web routes
 router.post('/register', authRateLimiter, register);
 router.post('/login', authRateLimiter, login);
