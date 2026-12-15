@@ -25,10 +25,6 @@ server/server.log
 # Local Database (JSON DB)
 # We keep the empty structure but ignore actual data changes
 server/data/db.json
-# server/uploads/ (Folder structure should be kept via .gitkeep)
-# server/uploads/*
-!server/uploads/.gitkeep
-server/uploads/[!.]*
 
 # OS files
 .DS_Store
@@ -85,3 +81,15 @@ test-api.js
 server/check-db.js
 server/migrate-to-mongo.js
 postcss.config.mjs
+
+# Non-production docs, notes, diagrams, agent memory, unused screenshots & test scripts
+*.txt
+/.antigravityMem/
+/diagram/
+/.recall_scratchpad.md
+/documentation.md
+/Screenshots/
+/security_test.mjs
+/test-db.js
+/server/test-queue.js
+/server/test-s2.js
