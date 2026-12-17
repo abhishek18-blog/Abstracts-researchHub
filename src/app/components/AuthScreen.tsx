@@ -4,6 +4,7 @@ import { BASE_URL } from '../services/api';
 import { BrandLogo } from './BrandLogo';
 import { auth } from '../services/firebase';
 import { GoogleAuthProvider, signInWithPopup, sendPasswordResetEmail } from 'firebase/auth';
+import { useAsyncLock } from '../hooks/useActionLock';
 
 interface AuthScreenProps {
   onLogin: (token: string, user: any) => void;
@@ -22,77 +23,76 @@ export function AuthScreen({ onLogin, onCancel, customTitle, customSubtitle, def
   const [isForgot, setIsForgot] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
-  const [loading, setLoading] = useState(false);
+  // Synchronous lock stops double-submit on Sign In / Sign Up / Google Sign-In before React re-renders
+  const authLock = useAsyncLock();
+  const loading = authLock.isLocked;
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    setError('');
-    setSuccess('');
-    setLoading(true);
+    return authLock.run(async () => {
+      setError('');
+      setSuccess('');
 
-    try {
-      if (isForgot) {
-        const res = await fetch(`${BASE_URL}/auth/forgot-password`, {
+      try {
+        if (isForgot) {
+          const res = await fetch(`${BASE_URL}/auth/forgot-password`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email }),
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || 'Reset preparation failed');
+          
+          await sendPasswordResetEmail(auth, email);
+
+          setSuccess('Reset email sent via Firebase! Check your inbox.');
+          setTimeout(() => setIsForgot(false), 4000);
+          return;
+        }
+
+        const body = isLogin ? { email, password } : { name, email, password };
+        const res = await fetch(`${BASE_URL}/auth/${isLogin ? 'login' : 'register'}`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email }),
+          body: JSON.stringify(body),
         });
+
         const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Reset preparation failed');
+        if (!res.ok) {
+          throw new Error(data.error || 'Authentication failed');
+        }
+
+        onLogin(data.token, data.user);
+      } catch (err: any) {
+        setError(err.message);
+      }
+    });
+  };
+
+  const handleGoogleSignIn = () =>
+    authLock.run(async () => {
+      setError('');
+      try {
+        const provider = new GoogleAuthProvider();
+        const result = await signInWithPopup(auth, provider);
+        const token = await result.user.getIdToken();
         
-        await sendPasswordResetEmail(auth, email);
+        const res = await fetch(`${BASE_URL}/auth/google`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token }),
+        });
 
-        setSuccess('Reset email sent via Firebase! Check your inbox.');
-        setTimeout(() => setIsForgot(false), 4000);
-        return;
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || 'Google authentication failed');
+        }
+
+        onLogin(data.token, data.user);
+      } catch (err: any) {
+        setError(err.message || 'Failed to sign in with Google');
       }
-
-      const body = isLogin ? { email, password } : { name, email, password };
-      const res = await fetch(`${BASE_URL}/auth/${isLogin ? 'login' : 'register'}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
-
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Authentication failed');
-      }
-
-      onLogin(data.token, data.user);
-    } catch (err: any) {
-      setError(err.message);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleGoogleSignIn = async () => {
-    setError('');
-    setLoading(true);
-    try {
-      const provider = new GoogleAuthProvider();
-      const result = await signInWithPopup(auth, provider);
-      const token = await result.user.getIdToken();
-      
-      const res = await fetch(`${BASE_URL}/auth/google`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token }),
-      });
-
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Google authentication failed');
-      }
-
-      onLogin(data.token, data.user);
-    } catch (err: any) {
-      setError(err.message || 'Failed to sign in with Google');
-    } finally {
-      setLoading(false);
-    }
-  };
+    });
 
   return (
     <div className="relative min-h-screen flex items-center justify-center overflow-hidden font-['Outfit']">

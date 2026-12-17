@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Check, Search, Plus, Sparkles, Loader2, ArrowRight, AlertCircle } from 'lucide-react';
 import { userApi } from '../services/api';
+import { useAsyncLock } from '../hooks/useActionLock';
 
 const MAX_SELECTIONS = 4;
 
@@ -104,7 +105,9 @@ export function InterestsModal({ onComplete, initialInterests = [] }: InterestsM
   const [customInterests, setCustomInterests] = useState<string[]>(
     initialInterests.filter((i) => !DEFAULT_DOMAINS.find(d => d.name === i))
   );
-  const [saving, setSaving] = useState(false);
+  // Synchronous lock stops Skip/Continue from firing duplicate profile updates
+  const saveLock = useAsyncLock();
+  const saving = saveLock.isLocked;
   const [atLimit, setAtLimit] = useState(false);
 
   const toggleInterest = (name: string) => {
@@ -136,18 +139,17 @@ export function InterestsModal({ onComplete, initialInterests = [] }: InterestsM
     }
   };
 
-  const handleSave = async (isSkip: boolean = false) => {
+  const handleSave = (isSkip: boolean = false) => {
     if (!isSkip && selected.length === 0) return;
-    try {
-      setSaving(true);
-      const finalInterests = isSkip ? [] : selected;
-      await userApi.updateProfile({ interests: finalInterests, hasSelectedInterests: true });
-      onComplete(finalInterests);
-    } catch (error) {
-      console.error('Failed to save interests:', error);
-    } finally {
-      setSaving(false);
-    }
+    return saveLock.run(async () => {
+      try {
+        const finalInterests = isSkip ? [] : selected;
+        await userApi.updateProfile({ interests: finalInterests, hasSelectedInterests: true });
+        onComplete(finalInterests);
+      } catch (error) {
+        console.error('Failed to save interests:', error);
+      }
+    });
   };
 
   return (

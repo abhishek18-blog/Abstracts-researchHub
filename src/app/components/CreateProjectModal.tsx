@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { X, FolderOpen, Loader2, Plus, Calendar, Tag, Search } from 'lucide-react';
 import { projectsApi, papersApi, type Paper } from '../services/api';
+import { useAsyncLock } from '../hooks/useActionLock';
 
 interface CreateProjectModalProps {
   isOpen: boolean;
@@ -30,7 +31,9 @@ export function CreateProjectModal({ isOpen, onClose, onCreated }: CreateProject
   const [selectedPapers, setSelectedPapers] = useState<string[]>([]);
   const [allPapers, setAllPapers] = useState<Paper[]>([]);
   const [paperSearch, setPaperSearch] = useState('');
-  const [saving, setSaving] = useState(false);
+  // Synchronous lock prevents creating duplicate projects on rapid double-clicks
+  const saveLock = useAsyncLock();
+  const saving = saveLock.isLocked;
   const [error, setError] = useState<string | null>(null);
   const [step, setStep] = useState(1);
 
@@ -71,35 +74,34 @@ export function CreateProjectModal({ isOpen, onClose, onCreated }: CreateProject
     p.authors.some(a => a.toLowerCase().includes(paperSearch.toLowerCase()))
   );
 
-  const handleSubmit = async () => {
+  const handleSubmit = () => {
     if (!name.trim()) {
       setError('Project name is required');
       return;
     }
 
-    setSaving(true);
-    setError(null);
-    try {
-      const res = await projectsApi.create({
-        name: name.trim(),
-        description: description.trim(),
-        color,
-      });
+    return saveLock.run(async () => {
+      setError(null);
+      try {
+        const res = await projectsApi.create({
+          name: name.trim(),
+          description: description.trim(),
+          color,
+        });
 
-      for (const paperId of selectedPapers) {
-        try {
-          await projectsApi.addPaper(res.data.id, paperId);
-        } catch { /* ignore */ }
+        for (const paperId of selectedPapers) {
+          try {
+            await projectsApi.addPaper(res.data.id, paperId);
+          } catch { /* ignore */ }
+        }
+
+        handleReset();
+        onCreated();
+        onClose();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Failed to create project');
       }
-
-      handleReset();
-      onCreated();
-      onClose();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to create project');
-    } finally {
-      setSaving(false);
-    }
+    });
   };
 
   if (!isOpen) return null;

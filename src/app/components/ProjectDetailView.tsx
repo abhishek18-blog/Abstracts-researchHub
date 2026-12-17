@@ -6,6 +6,7 @@ import {
 import { projectsApi, papersApi, type Project, type Paper } from '../services/api';
 import { Badge } from './ui/badge';
 import { Progress } from './ui/progress';
+import { useKeyedLock } from '../hooks/useActionLock';
 
 interface ProjectDetailViewProps {
   projectId: string;
@@ -19,8 +20,9 @@ export function ProjectDetailView({ projectId, onBack }: ProjectDetailViewProps)
   const [loading, setLoading] = useState(true);
   const [showAddPaper, setShowAddPaper] = useState(false);
   const [paperSearch, setPaperSearch] = useState('');
-  const [adding, setAdding] = useState<string | null>(null);
-  const [removing, setRemoving] = useState<string | null>(null);
+  // Per-paper locks block rapid repeat clicks on Add or Remove for the same paper
+  const addLock = useKeyedLock<string>();
+  const removeLock = useKeyedLock<string>();
   const [notes, setNotes] = useState('');
 
   const fetchProject = useCallback(async () => {
@@ -53,30 +55,26 @@ export function ProjectDetailView({ projectId, onBack }: ProjectDetailViewProps)
     localStorage.setItem(`project-notes-${projectId}`, val);
   };
 
-  const handleAddPaper = async (paperId: string) => {
-    setAdding(paperId);
-    try {
-      await projectsApi.addPaper(projectId, paperId);
-      await fetchProject();
-    } catch (err) {
-      console.error(err);
-    } finally {
-      setAdding(null);
-    }
-  };
+  const handleAddPaper = (paperId: string) =>
+    addLock.run(paperId, async () => {
+      try {
+        await projectsApi.addPaper(projectId, paperId);
+        await fetchProject();
+      } catch (err) {
+        console.error(err);
+      }
+    });
 
-  const handleRemovePaper = async (paperId: string) => {
-    setRemoving(paperId);
-    try {
-      await projectsApi.removePaper(projectId, paperId);
-      setPapers(prev => prev.filter(p => p.id !== paperId));
-      setProject(prev => prev ? { ...prev, paperCount: Math.max(0, prev.paperCount - 1) } : prev);
-    } catch (err) {
-      console.error(err);
-    } finally {
-      setRemoving(null);
-    }
-  };
+  const handleRemovePaper = (paperId: string) =>
+    removeLock.run(paperId, async () => {
+      try {
+        await projectsApi.removePaper(projectId, paperId);
+        setPapers(prev => prev.filter(p => p.id !== paperId));
+        setProject(prev => prev ? { ...prev, paperCount: Math.max(0, prev.paperCount - 1) } : prev);
+      } catch (err) {
+        console.error(err);
+      }
+    });
 
   const paperIds = new Set(papers.map(p => p.id));
   const searchedPapers = allPapers.filter(p =>
@@ -248,11 +246,11 @@ export function ProjectDetailView({ projectId, onBack }: ProjectDetailViewProps)
                     {/* Remove button */}
                     <button
                       onClick={() => handleRemovePaper(paper.id)}
-                      disabled={removing === paper.id}
+                      disabled={removeLock.isLocked(paper.id)}
                       className="p-2 text-[#D1D5DB] hover:text-red-500 hover:bg-red-50 rounded-lg transition-all opacity-0 group-hover:opacity-100 flex-shrink-0"
                       title="Remove from project"
                     >
-                      {removing === paper.id ? <Loader2 className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />}
+                      {removeLock.isLocked(paper.id) ? <Loader2 className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />}
                     </button>
                   </div>
                 </div>
@@ -356,10 +354,10 @@ export function ProjectDetailView({ projectId, onBack }: ProjectDetailViewProps)
                       ) : (
                         <button
                           onClick={() => handleAddPaper(paper.id)}
-                          disabled={adding === paper.id}
+                          disabled={addLock.isLocked(paper.id)}
                           className="flex items-center gap-1.5 px-3 py-1.5 bg-[#1E40AF] text-white text-xs font-medium rounded-lg hover:bg-[#1E3A8A] disabled:opacity-50 flex-shrink-0"
                         >
-                          {adding === paper.id ? <Loader2 className="w-3 h-3 animate-spin" /> : <Plus className="w-3 h-3" />}
+                          {addLock.isLocked(paper.id) ? <Loader2 className="w-3 h-3 animate-spin" /> : <Plus className="w-3 h-3" />}
                           Add
                         </button>
                       )}

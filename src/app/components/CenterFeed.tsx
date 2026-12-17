@@ -7,6 +7,7 @@ import { Badge } from './ui/badge';
 import { papersApi, projectsApi, type Paper, type Project } from '../services/api';
 import { analytics } from '../services/firebase';
 import { logEvent } from 'firebase/analytics';
+import { useKeyedLock } from '../hooks/useActionLock';
 
 interface CenterFeedProps {
   activeTab: string;
@@ -23,6 +24,9 @@ export function CenterFeed({ activeTab, onPaperSelect }: CenterFeedProps) {
   const [error, setError] = useState<string | null>(null);
   const [showCreateProject, setShowCreateProject] = useState(false);
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
+  // Per-item locks prevent rapid double-clicks from toggling save twice or deleting a project twice
+  const saveLock = useKeyedLock<string>();
+  const deleteProjectLock = useKeyedLock<string>();
 
   // Fetch papers from API
   const fetchPapers = useCallback(async (isInitial = false) => {
@@ -82,37 +86,39 @@ export function CenterFeed({ activeTab, onPaperSelect }: CenterFeedProps) {
     return () => clearTimeout(timer);
   }, [searchQuery]);
 
-  const handleToggleSave = async (paperId: string) => {
-    try {
-      const response = await papersApi.toggleSave(paperId);
-      const newSaved = response?.data?.saved;
-      setPapers(prev => {
-        const updated = prev.map(p =>
-          p.id === paperId
-            ? { ...p, saved: newSaved !== undefined ? newSaved : !p.saved }
-            : p
-        );
-        if (activeTab === 'library') {
-          return updated.filter(p => p.saved);
-        }
-        return updated;
-      });
-    } catch (err) {
-      console.error('Failed to toggle save:', err);
-    }
-  };
+  const handleToggleSave = (paperId: string) =>
+    saveLock.run(paperId, async () => {
+      try {
+        const response = await papersApi.toggleSave(paperId);
+        const newSaved = response?.data?.saved;
+        setPapers(prev => {
+          const updated = prev.map(p =>
+            p.id === paperId
+              ? { ...p, saved: newSaved !== undefined ? newSaved : !p.saved }
+              : p
+          );
+          if (activeTab === 'library') {
+            return updated.filter(p => p.saved);
+          }
+          return updated;
+        });
+      } catch (err) {
+        console.error('Failed to toggle save:', err);
+      }
+    });
 
-
-  const handleDeleteProject = async (projectId: string, e: React.MouseEvent) => {
+  const handleDeleteProject = (projectId: string, e: React.MouseEvent) => {
     e.stopPropagation();
     if (!confirm('Are you sure you want to delete this project?')) return;
-    try {
-      await projectsApi.delete(projectId);
-      setProjects(prev => prev.filter(p => p.id !== projectId));
-    } catch (err) {
-      console.error('Failed to delete project:', err);
-      alert('Failed to delete project. Please try again.');
-    }
+    return deleteProjectLock.run(projectId, async () => {
+      try {
+        await projectsApi.delete(projectId);
+        setProjects(prev => prev.filter(p => p.id !== projectId));
+      } catch (err) {
+        console.error('Failed to delete project:', err);
+        alert('Failed to delete project. Please try again.');
+      }
+    });
   };
 
   // Loading state (only on initial load)
@@ -219,8 +225,9 @@ export function CenterFeed({ activeTab, onPaperSelect }: CenterFeedProps) {
                     </div>
                     <div className="flex items-center gap-2">
                       <button
+                        disabled={deleteProjectLock.isLocked(project.id)}
                         onClick={(e) => handleDeleteProject(project.id, e)}
-                        className="p-2 text-muted-foreground hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/30 rounded-full transition-colors opacity-0 group-hover:opacity-100"
+                        className="p-2 text-muted-foreground hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/30 rounded-full transition-colors opacity-0 group-hover:opacity-100 disabled:opacity-50 disabled:cursor-not-allowed"
                         title="Delete project"
                       >
                         <Trash2 className="w-4 h-4" />
@@ -258,6 +265,7 @@ export function CenterFeed({ activeTab, onPaperSelect }: CenterFeedProps) {
                   <ResearchPaperCard
                     key={paper.id}
                     {...paper}
+                    saving={saveLock.isLocked(paper.id)}
                     onPaperClick={() => onPaperSelect?.(paper.id)}
                     onToggleSave={() => handleToggleSave(paper.id)}
                   />
@@ -330,6 +338,7 @@ export function CenterFeed({ activeTab, onPaperSelect }: CenterFeedProps) {
               <ResearchPaperCard
                 key={paper.id}
                 {...paper}
+                saving={saveLock.isLocked(paper.id)}
                 onPaperClick={() => onPaperSelect?.(paper.id)}
                 onToggleSave={() => handleToggleSave(paper.id)}
               />

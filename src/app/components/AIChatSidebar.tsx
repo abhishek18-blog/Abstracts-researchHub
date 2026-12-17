@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import { Send, X, ChevronLeft, Sparkles, Copy, Plus, Trash2, MessageSquare, Loader2, Check, BookOpen } from 'lucide-react';
 import { Badge } from './ui/badge';
 import { chatApi, aiApi, type Conversation, type ChatMessage } from '../services/api';
+import { useAsyncLock } from '../hooks/useActionLock';
 
 interface AIChatSidebarProps {
   isOpen: boolean;
@@ -14,7 +15,9 @@ export function AIChatSidebar({ isOpen, onClose }: AIChatSidebarProps) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [inputValue, setInputValue] = useState('');
   const [loading, setLoading] = useState(false);
-  const [sending, setSending] = useState(false);
+  // Instant synchronous lock blocks duplicate AI message/suggestion requests on rapid clicks
+  const sendLock = useAsyncLock();
+  const sending = sendLock.isLocked;
   const [showConversationList, setShowConversationList] = useState(false);
   const [isSuggestionMode, setIsSuggestionMode] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -89,58 +92,58 @@ export function AIChatSidebar({ isOpen, onClose }: AIChatSidebarProps) {
   };
 
   const handleSendMessage = async () => {
-    if (!inputValue.trim() || sending) return;
+    if (!inputValue.trim()) return;
 
     const content = inputValue.trim();
 
     if (isSuggestionMode) {
+      if (sendLock.isLocked) return;
       setIsSuggestionMode(false);
       setInputValue('');
       await handleSuggestPapers(content);
       return;
     }
 
-    setInputValue('');
-    setSending(true);
+    return sendLock.run(async () => {
+      setInputValue('');
 
-    try {
-      let currentConvId = activeConversationId;
+      try {
+        let currentConvId = activeConversationId;
 
-      // If no active conversation, create one first
-      if (!currentConvId) {
-        const response = await chatApi.createConversation();
-        currentConvId = response.data.conversation.id;
-        setActiveConversationId(currentConvId);
-        setMessages(response.data.messages);
-        fetchConversations(); // refresh list in background
+        // If no active conversation, create one first
+        if (!currentConvId) {
+          const response = await chatApi.createConversation();
+          currentConvId = response.data.conversation.id;
+          setActiveConversationId(currentConvId);
+          setMessages(response.data.messages);
+          fetchConversations(); // refresh list in background
+        }
+
+        // Optimistic: add user message immediately
+        const tempUserMsg: ChatMessage = {
+          id: `temp-${Date.now()}`,
+          conversation_id: currentConvId,
+          role: 'user',
+          content,
+          created_at: new Date().toISOString(),
+        };
+        setMessages(prev => [...prev, tempUserMsg]);
+
+        const response = await chatApi.sendMessage(currentConvId, content);
+
+        // Replace temp message with real one and add AI response
+        setMessages(prev => [
+          ...prev.filter(m => !m.id.startsWith('temp-')),
+          response.data.userMessage,
+          response.data.aiMessage,
+        ]);
+        fetchConversations(true); // refresh last_message, skip auto-select
+      } catch (err) {
+        console.error('Failed to send message:', err);
+        // If we failed and had a temp message, remove it
+        setMessages(prev => prev.filter(m => !m.id.startsWith('temp-')));
       }
-
-      // Optimistic: add user message immediately
-      const tempUserMsg: ChatMessage = {
-        id: `temp-${Date.now()}`,
-        conversation_id: currentConvId,
-        role: 'user',
-        content,
-        created_at: new Date().toISOString(),
-      };
-      setMessages(prev => [...prev, tempUserMsg]);
-
-      const response = await chatApi.sendMessage(currentConvId, content);
-
-      // Replace temp message with real one and add AI response
-      setMessages(prev => [
-        ...prev.filter(m => !m.id.startsWith('temp-')),
-        response.data.userMessage,
-        response.data.aiMessage,
-      ]);
-      fetchConversations(true); // refresh last_message, skip auto-select
-    } catch (err) {
-      console.error('Failed to send message:', err);
-      // If we failed and had a temp message, remove it
-      setMessages(prev => prev.filter(m => !m.id.startsWith('temp-')));
-    } finally {
-      setSending(false);
-    }
+    });
   };
 
   const handleSuggestedQuestion = (question: string) => {
@@ -153,74 +156,70 @@ export function AIChatSidebar({ isOpen, onClose }: AIChatSidebarProps) {
     setTimeout(() => setCopiedId(null), 2000);
   };
 
-  const handleSuggestPapers = async (explicitTopic?: string) => {
-    if (sending) return;
+  const handleSuggestPapers = (explicitTopic?: string) =>
+    sendLock.run(async () => {
+      // Use explicit topic if provided, else use last user message content, else generic neutral fallback
+      const lastUserMsg = [...messages].reverse().find(m => m.role === 'user')?.content;
+      const topic = explicitTopic || lastUserMsg || "academic research and science";
 
-    // Use explicit topic if provided, else use last user message content, else generic neutral fallback
-    const lastUserMsg = [...messages].reverse().find(m => m.role === 'user')?.content;
-    const topic = explicitTopic || lastUserMsg || "academic research and science";
+      // Build context from user-assistant conversation history, ignoring generic welcome messages
+      const recentMessages = [...messages]
+        .filter(m => 
+          !m.id.startsWith('temp-') && 
+          !('isDiscoverPrompt' in m) &&
+          !m.content.includes("I'm your AI research assistant")
+        )
+        .slice(-6);
+        
+      const context = recentMessages.length > 0
+        ? recentMessages.map(m => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.content}`).join('\n')
+        : undefined;
 
-    // Build context from user-assistant conversation history, ignoring generic welcome messages
-    const recentMessages = [...messages]
-      .filter(m => 
-        !m.id.startsWith('temp-') && 
-        !('isDiscoverPrompt' in m) &&
-        !m.content.includes("I'm your AI research assistant")
-      )
-      .slice(-6);
-      
-    const context = recentMessages.length > 0
-      ? recentMessages.map(m => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.content}`).join('\n')
-      : undefined;
+      const promptMessageText = `Please suggest exactly 5 highly relevant research papers regarding "${topic}". ${context ? 'Consider our recent conversation context.' : ''}`;
 
-    const promptMessageText = `Please suggest exactly 5 highly relevant research papers regarding "${topic}". ${context ? 'Consider our recent conversation context.' : ''}`;
-
-    setSending(true);
-    try {
-      const tempUserMsg: ChatMessage = {
-        id: `temp-${Date.now()}`,
-        conversation_id: activeConversationId || 'pending',
-        role: 'user',
-        content: promptMessageText,
-        created_at: new Date().toISOString(),
-      };
-      setMessages(prev => [...prev, tempUserMsg]);
-
-      // Send robust request with context and precise count
-      const response = await aiApi.suggestPapers({ topic, context, count: 5 });
-
-      setMessages(prev => [
-        ...prev.filter(m => !m.id.startsWith('temp-')),
-        {
-          id: `user-${Date.now()}`,
-          conversation_id: activeConversationId || '',
+      try {
+        const tempUserMsg: ChatMessage = {
+          id: `temp-${Date.now()}`,
+          conversation_id: activeConversationId || 'pending',
           role: 'user',
           content: promptMessageText,
           created_at: new Date().toISOString(),
-        },
-        {
-          id: `ai-${Date.now()}`,
-          conversation_id: activeConversationId || '',
-          role: 'assistant',
-          content: response.data.suggestions,
-          created_at: new Date().toISOString(),
-        },
-        {
-          id: `sys-${Date.now()}`,
-          conversation_id: activeConversationId || '',
-          role: 'assistant',
-          content: 'Would you like to search these papers out on Discover?',
-          created_at: new Date().toISOString(),
-          isDiscoverPrompt: true,
-          discoverQueries: response.data.queries
-        } as any
-      ]);
-    } catch (err) {
-      console.error('Suggestions failed:', err);
-    } finally {
-      setSending(false);
-    }
-  };
+        };
+        setMessages(prev => [...prev, tempUserMsg]);
+
+        // Send robust request with context and precise count
+        const response = await aiApi.suggestPapers({ topic, context, count: 5 });
+
+        setMessages(prev => [
+          ...prev.filter(m => !m.id.startsWith('temp-')),
+          {
+            id: `user-${Date.now()}`,
+            conversation_id: activeConversationId || '',
+            role: 'user',
+            content: promptMessageText,
+            created_at: new Date().toISOString(),
+          },
+          {
+            id: `ai-${Date.now()}`,
+            conversation_id: activeConversationId || '',
+            role: 'assistant',
+            content: response.data.suggestions,
+            created_at: new Date().toISOString(),
+          },
+          {
+            id: `sys-${Date.now()}`,
+            conversation_id: activeConversationId || '',
+            role: 'assistant',
+            content: 'Would you like to search these papers out on Discover?',
+            created_at: new Date().toISOString(),
+            isDiscoverPrompt: true,
+            discoverQueries: response.data.queries
+          } as any
+        ]);
+      } catch (err) {
+        console.error('Suggestions failed:', err);
+      }
+    });
 
   if (!isOpen) return null;
 

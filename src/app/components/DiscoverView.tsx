@@ -3,16 +3,20 @@ import { Search, ExternalLink, FileText, Users, Calendar, Loader2, BookmarkPlus,
 import { searchApi, type ExternalPaper } from '../services/api';
 import { SearchFilter } from './SearchFilter';
 import { filterPapers, FilterCriteria } from '../utils/filterUtils';
+import { useAsyncLock, useKeyedLock } from '../hooks/useActionLock';
 
 export function DiscoverView() {
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<ExternalPaper[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [remoteLoading, setRemoteLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [total, setTotal] = useState(0);
   const [offset, setOffset] = useState(0);
   const [importedIds, setImportedIds] = useState<Set<string>>(new Set());
-  const [importingId, setImportingId] = useState<string | null>(null);
+  // Synchronous locks block rapid double/triple clicks on Search, Load More, and Import
+  const searchLock = useAsyncLock();
+  const importLock = useKeyedLock<string>();
+  const loading = searchLock.isLocked || remoteLoading;
   const [hasSearched, setHasSearched] = useState(false);
   const [recentSearches, setRecentSearches] = useState<string[]>([]);
   const [filters, setFilters] = useState<FilterCriteria>({ authors: [], years: [] });
@@ -43,28 +47,27 @@ export function DiscoverView() {
   const LIMIT = 10;
   const FILTER_BULK_LIMIT = 300; // fetch up to 300 results when filter is active
 
-  const doSearch = useCallback(async (q: string, newOffset = 0) => {
+  const doSearch = useCallback((q: string, newOffset = 0) => {
     if (!q.trim()) return;
-    saveRecentSearch(q);
-    setLoading(true);
-    setError(null);
-    setHasSearched(true);
-    try {
-      const res = await searchApi.searchPapers(q.trim(), LIMIT, newOffset);
-      if (newOffset === 0) {
-        setResults(res.data);
-      } else {
-        setResults(prev => [...prev, ...res.data]);
+    return searchLock.run(async () => {
+      saveRecentSearch(q);
+      setError(null);
+      setHasSearched(true);
+      try {
+        const res = await searchApi.searchPapers(q.trim(), LIMIT, newOffset);
+        if (newOffset === 0) {
+          setResults(res.data);
+        } else {
+          setResults(prev => [...prev, ...res.data]);
+        }
+        setTotal((res as any).total || 0);
+        setOffset(newOffset);
+        if (newOffset === 0) setFilters({ authors: [], years: [] }); // Reset filters on new search
+      } catch (err: any) {
+        setError(err.message || 'Search failed. Please try again.');
       }
-      setTotal((res as any).total || 0);
-      setOffset(newOffset);
-      if (newOffset === 0) setFilters({ authors: [], years: [] }); // Reset filters on new search
-    } catch (err: any) {
-      setError(err.message || 'Search failed. Please try again.');
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+    });
+  }, [searchLock.run]);
 
   const queryRef = useRef(query);
   const resultsRef = useRef(results);
@@ -132,7 +135,7 @@ export function DiscoverView() {
       if (Array.isArray(payload)) {
         setQuery(payload.join(', '));
         setResults([]);
-        setLoading(true);
+        setRemoteLoading(true);
         setError(null);
         setHasSearched(true);
         try {
@@ -154,7 +157,7 @@ export function DiscoverView() {
         } catch (err: any) {
           setError(err.message || 'Search failed. Please try again.');
         } finally {
-          setLoading(false);
+          setRemoteLoading(false);
         }
       } else if (payload && typeof payload === 'string') {
         setQuery(payload);
@@ -170,23 +173,21 @@ export function DiscoverView() {
     doSearch(query, 0);
   };
 
-  const handleImport = async (paper: ExternalPaper) => {
-    setImportingId(paper.externalId);
-    try {
-      await searchApi.importPaper(paper);
-      setImportedIds(prev => new Set([...prev, paper.externalId]));
-    } catch (err: any) {
-      if (err.message?.includes('already')) {
+  const handleImport = (paper: ExternalPaper) =>
+    importLock.run(paper.externalId, async () => {
+      try {
+        await searchApi.importPaper(paper);
         setImportedIds(prev => new Set([...prev, paper.externalId]));
-      } else if (err.message === 'Authentication required') {
-        alert('You need to create an account to save papers to your library!');
-      } else {
-        alert(err.message || 'Failed to import paper');
+      } catch (err: any) {
+        if (err.message?.includes('already')) {
+          setImportedIds(prev => new Set([...prev, paper.externalId]));
+        } else if (err.message === 'Authentication required') {
+          alert('You need to create an account to save papers to your library!');
+        } else {
+          alert(err.message || 'Failed to import paper');
+        }
       }
-    } finally {
-      setImportingId(null);
-    }
-  };
+    });
 
   const suggestions = [
     'large language models', 'diffusion models image generation',
@@ -328,7 +329,7 @@ export function DiscoverView() {
                   key={paper.externalId}
                   paper={paper}
                   isImported={importedIds.has(paper.externalId)}
-                  isImporting={importingId === paper.externalId}
+                  isImporting={importLock.isLocked(paper.externalId)}
                   onImport={() => handleImport(paper)}
                 />
               ))}

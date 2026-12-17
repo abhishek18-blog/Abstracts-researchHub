@@ -3,12 +3,18 @@ import { User, Mail, GraduationCap, Save, Loader2, Check, BookOpen, FolderOpen, 
 import { Badge } from './ui/badge';
 import { userApi, type UserProfile } from '../services/api';
 import { InterestsModal } from './InterestsModal';
+import { useAsyncLock } from '../hooks/useActionLock';
 
 export function SettingsView() {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
-  const [uploading, setUploading] = useState(false);
+  // Instant synchronous locks prevent double-clicks on Save Profile, Password, Upload, and Delete
+  const saveLock = useAsyncLock();
+  const uploadLock = useAsyncLock();
+  const passwordLock = useAsyncLock();
+  const deleteLock = useAsyncLock();
+  const saving = saveLock.isLocked;
+  const uploading = uploadLock.isLocked;
   const [saved, setSaved] = useState(false);
   const [formData, setFormData] = useState({
     name: '',
@@ -18,11 +24,11 @@ export function SettingsView() {
   });
 
   const [newPassword, setNewPassword] = useState('');
-  const [settingPassword, setSettingPassword] = useState(false);
+  const settingPassword = passwordLock.isLocked;
   const [passwordSuccess, setPasswordSuccess] = useState('');
   
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
-  const [deleting, setDeleting] = useState(false);
+  const deleting = deleteLock.isLocked;
   const [showInterestsModal, setShowInterestsModal] = useState(false);
 
   useEffect(() => {
@@ -45,68 +51,63 @@ export function SettingsView() {
     fetchProfile();
   }, []);
 
-  const handleSave = async () => {
-    try {
-      setSaving(true);
-      const response = await userApi.updateProfile(formData);
-      setUser(prev => prev ? { ...prev, ...response.data } : prev);
-      setSaved(true);
-      setTimeout(() => setSaved(false), 2000);
-    } catch (err) {
-      console.error('Failed to update profile:', err);
-    } finally {
-      setSaving(false);
-    }
-  };
+  const handleSave = () =>
+    saveLock.run(async () => {
+      try {
+        const response = await userApi.updateProfile(formData);
+        setUser(prev => prev ? { ...prev, ...response.data } : prev);
+        setSaved(true);
+        setTimeout(() => setSaved(false), 2000);
+      } catch (err) {
+        console.error('Failed to update profile:', err);
+      }
+    });
 
-  const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    try {
-      setUploading(true);
-      const response = await userApi.uploadAvatar(file);
-      setUser(prev => prev ? { ...prev, avatar_url: response.data.avatar_url } : prev);
-    } catch (err) {
-      console.error('Failed to upload photo:', err);
-      alert('Failed to upload photo. Please try again.');
-    } finally {
-      setUploading(false);
-    }
+    return uploadLock.run(async () => {
+      try {
+        const response = await userApi.uploadAvatar(file);
+        setUser(prev => prev ? { ...prev, avatar_url: response.data.avatar_url } : prev);
+      } catch (err) {
+        console.error('Failed to upload photo:', err);
+        alert('Failed to upload photo. Please try again.');
+      }
+    });
   };
 
-  const handleSetPassword = async () => {
+  const handleSetPassword = () => {
     if (!newPassword || newPassword.length < 6) {
       alert('Password must be at least 6 characters long.');
       return;
     }
-    try {
-      setSettingPassword(true);
-      await userApi.addPassword(newPassword);
-      setNewPassword('');
-      setPasswordSuccess('Password saved successfully');
-      setTimeout(() => setPasswordSuccess(''), 3000);
-    } catch (err) {
-      console.error('Failed to set password:', err);
-      alert('Failed to save password.');
-    } finally {
-      setSettingPassword(false);
-    }
+    return passwordLock.run(async () => {
+      try {
+        await userApi.addPassword(newPassword);
+        setNewPassword('');
+        setPasswordSuccess('Password saved successfully');
+        setTimeout(() => setPasswordSuccess(''), 3000);
+      } catch (err) {
+        console.error('Failed to set password:', err);
+        alert('Failed to save password.');
+      }
+    });
   };
 
-  const handleDeleteAccount = async () => {
-    try {
-      setDeleting(true);
-      await userApi.deleteAccount();
-      localStorage.removeItem('token');
-      window.location.reload();
-    } catch (err) {
-      console.error('Failed to delete account:', err);
-      alert('Failed to delete account.');
-      setDeleting(false);
-      setShowDeleteConfirm(false);
-    }
-  };
+  const handleDeleteAccount = () =>
+    deleteLock.run(async () => {
+      try {
+        await userApi.deleteAccount();
+        localStorage.removeItem('token');
+        window.location.reload();
+      } catch (err) {
+        console.error('Failed to delete account:', err);
+        alert('Failed to delete account.');
+        setShowDeleteConfirm(false);
+      }
+    });
 
   if (loading) {
     return (

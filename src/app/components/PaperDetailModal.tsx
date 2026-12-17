@@ -4,6 +4,7 @@ import { Badge } from './ui/badge';
 import { Progress } from './ui/progress';
 import { CitationToggle } from './CitationToggle';
 import { papersApi, type Paper } from '../services/api';
+import { useAsyncLock } from '../hooks/useActionLock';
 
 interface PaperDetailModalProps {
   paperId: string | null;
@@ -14,6 +15,8 @@ export function PaperDetailModal({ paperId, onClose }: PaperDetailModalProps) {
   const [paper, setPaper] = useState<Paper | null>(null);
   const [loading, setLoading] = useState(false);
   const [progress, setProgress] = useState(0);
+  // Synchronous lock prevents rapid double-clicks from flipping save state twice
+  const saveLock = useAsyncLock();
 
   useEffect(() => {
     if (!paperId) return;
@@ -32,14 +35,16 @@ export function PaperDetailModal({ paperId, onClose }: PaperDetailModalProps) {
     fetchPaper();
   }, [paperId]);
 
-  const handleToggleSave = async () => {
+  const handleToggleSave = () => {
     if (!paper) return;
-    try {
-      const response = await papersApi.toggleSave(paper.id);
-      setPaper(prev => prev ? { ...prev, saved: response.data.saved } : prev);
-    } catch (err) {
-      console.error('Failed to toggle save:', err);
-    }
+    return saveLock.run(async () => {
+      try {
+        const response = await papersApi.toggleSave(paper.id);
+        setPaper(prev => prev ? { ...prev, saved: response.data.saved } : prev);
+      } catch (err) {
+        console.error('Failed to toggle save:', err);
+      }
+    });
   };
 
   const handleProgressChange = async (newProgress: number) => {
@@ -188,8 +193,9 @@ export function PaperDetailModal({ paperId, onClose }: PaperDetailModalProps) {
                   <span className="text-sm text-[#9CA3AF] italic">No external link available</span>
                 )}
                 <button
+                  disabled={saveLock.isLocked}
                   onClick={handleToggleSave}
-                  className={`flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm font-medium transition-colors ${
+                  className={`flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm font-medium transition-colors disabled:opacity-60 disabled:cursor-not-allowed ${
                     paper.saved
                       ? 'bg-[#DBEAFE] text-[#1E40AF] hover:bg-[#BFDBFE]'
                       : 'bg-[#F3F4F6] text-[#374151] hover:bg-[#E5E7EB]'

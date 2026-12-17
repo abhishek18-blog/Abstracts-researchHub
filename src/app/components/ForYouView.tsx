@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { Newspaper, ChevronLeft, ChevronRight, RefreshCw, ArrowRight, Loader2, BookmarkPlus, Check, ExternalLink, FileText, Calendar, Settings, Search } from 'lucide-react';
 import { searchApi, type ExternalPaper } from '../services/api';
+import { useKeyedLock } from '../hooks/useActionLock';
 
 interface ForYouViewProps {
   userInterests: string[];
@@ -13,7 +14,8 @@ export function ForYouView({ userInterests, onGoToSettings }: ForYouViewProps) {
   const [feeds, setFeeds] = useState<InterestFeed[]>([]);
   const [fetched, setFetched] = useState(false);
   const [importedIds, setImportedIds] = useState<Set<string>>(new Set());
-  const [importingId, setImportingId] = useState<string | null>(null);
+  // Per-paper lock prevents rapid double-clicks from importing the same paper twice
+  const importLock = useKeyedLock<string>();
 
   const loadFeeds = useCallback(() => {
     if (userInterests.length === 0) return;
@@ -46,21 +48,19 @@ export function ForYouView({ userInterests, onGoToSettings }: ForYouViewProps) {
     if (!fetched) loadFeeds();
   }, [fetched, loadFeeds]);
 
-  const handleImport = async (paper: ExternalPaper) => {
-    setImportingId(paper.externalId);
-    try {
-      await searchApi.importPaper(paper);
-      setImportedIds(prev => new Set([...prev, paper.externalId]));
-    } catch (err: any) {
-      if (err.message?.includes('already')) {
+  const handleImport = (paper: ExternalPaper) =>
+    importLock.run(paper.externalId, async () => {
+      try {
+        await searchApi.importPaper(paper);
         setImportedIds(prev => new Set([...prev, paper.externalId]));
-      } else {
-        alert(err.message || 'Failed to import paper');
+      } catch (err: any) {
+        if (err.message?.includes('already')) {
+          setImportedIds(prev => new Set([...prev, paper.externalId]));
+        } else {
+          alert(err.message || 'Failed to import paper');
+        }
       }
-    } finally {
-      setImportingId(null);
-    }
-  };
+    });
 
   const handleSearchMore = (interest: string) => {
     window.dispatchEvent(new CustomEvent('openDiscoverTab'));
@@ -116,8 +116,9 @@ export function ForYouView({ userInterests, onGoToSettings }: ForYouViewProps) {
             </p>
           </div>
           <button
+            disabled={!allLoaded}
             onClick={() => { setFetched(false); setFeeds([]); }}
-            className="flex items-center gap-2 px-4 py-2 bg-card border border-border rounded-xl text-sm font-medium text-muted-foreground hover:text-primary hover:border-primary/50 transition-all"
+            className="flex items-center gap-2 px-4 py-2 bg-card border border-border rounded-xl text-sm font-medium text-muted-foreground hover:text-primary hover:border-primary/50 transition-all disabled:opacity-50"
           >
             <RefreshCw className="w-4 h-4" /> Refresh
           </button>
@@ -130,7 +131,7 @@ export function ForYouView({ userInterests, onGoToSettings }: ForYouViewProps) {
               key={feed.interest}
               feed={feed}
               importedIds={importedIds}
-              importingId={importingId}
+              isPaperImporting={importLock.isLocked}
               onImport={handleImport}
               onSeeAll={handleSearchMore}
             />
@@ -173,11 +174,11 @@ function SkeletonCard() {
 
 // ── Feed section per interest ─────────────────────────────────────────────────
 function FeedSection({
-  feed, importedIds, importingId, onImport, onSeeAll,
+  feed, importedIds, isPaperImporting, onImport, onSeeAll,
 }: {
   feed: InterestFeed;
   importedIds: Set<string>;
-  importingId: string | null;
+  isPaperImporting: (externalId: string) => boolean;
   onImport: (paper: ExternalPaper) => void;
   onSeeAll: (interest: string) => void;
 }) {
@@ -243,7 +244,7 @@ function FeedSection({
         >
           {feed.papers.map((paper) => {
             const isImported = importedIds.has(paper.externalId);
-            const isSaving = importingId === paper.externalId;
+            const isSaving = isPaperImporting(paper.externalId);
             return (
               <div
                 key={paper.externalId}

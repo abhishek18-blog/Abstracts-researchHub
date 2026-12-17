@@ -8,6 +8,7 @@ import { Badge } from './ui/badge';
 import { communityApi, papersApi, userApi, type Community, type CommunityPost, type Paper, type UserProfile } from '../services/api';
 import { analytics } from '../services/firebase';
 import { logEvent } from 'firebase/analytics';
+import { useAsyncLock, useKeyedLock } from '../hooks/useActionLock';
 
 /* ─────────────────────────────────────────────────────────────────────── */
 
@@ -47,8 +48,14 @@ export function CommunityView({ onPaperSelect }: CommunityViewProps) {
   const [attachedPaperIds, setAttachedPaperIds] = useState<string[]>([]);
   const [localPapers, setLocalPapers] = useState<Paper[]>([]);
   const [showPaperPicker, setShowPaperPicker] = useState(false);
-  const [sending, setSending] = useState(false);
-  const [actionLoading, setActionLoading] = useState<string | null>(null);
+  // Instant synchronous locks prevent double/triple clicks from firing duplicate requests
+  const postLock = useAsyncLock();
+  const createLock = useAsyncLock();
+  const saveCardLock = useAsyncLock();
+  const communityActionLock = useKeyedLock<string>();
+  const deletePostLock = useKeyedLock<string>();
+  const memberActionLock = useKeyedLock<string>();
+  const requestLock = useKeyedLock<string>();
 
   // Create form state
   const [createForm, setCreateForm] = useState({
@@ -64,7 +71,6 @@ export function CommunityView({ onPaperSelect }: CommunityViewProps) {
   const [cardCoverPhoto, setCardCoverPhoto] = useState('');
   const [cardLink, setCardLink] = useState('');
   const [guidelinesLink, setGuidelinesLink] = useState('');
-  const [creating, setCreating] = useState(false);
   const [requests, setRequests] = useState<any[]>([]);
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
   // ✅ NEW: shows a spinner in the feed while posts are still loading from the server.
@@ -136,118 +142,123 @@ export function CommunityView({ onPaperSelect }: CommunityViewProps) {
     }
   };
 
-  const handleJoin = async (communityId: string) => {
-    setActionLoading(communityId);
-    try {
-      const res = await communityApi.join(communityId);
-      if (res.message === 'Join request sent') {
-        alert('Join request sent to community admins.');
-      } else {
-        setCommunities(prev => prev.map(c => c.id === communityId ? { ...c, isMember: true, memberCount: c.memberCount + 1 } : c));
-        if (selected?.id === communityId) setSelected(prev => prev ? { ...prev, isMember: true, memberCount: prev.memberCount + 1 } : prev);
+  const handleJoin = (communityId: string) =>
+    communityActionLock.run(communityId, async () => {
+      try {
+        const res = await communityApi.join(communityId);
+        if (res.message === 'Join request sent') {
+          alert('Join request sent to community admins.');
+        } else {
+          setCommunities(prev => prev.map(c => c.id === communityId ? { ...c, isMember: true, memberCount: c.memberCount + 1 } : c));
+          if (selected?.id === communityId) setSelected(prev => prev ? { ...prev, isMember: true, memberCount: prev.memberCount + 1 } : prev);
+        }
+      } catch (err: any) { alert(err.message || 'Failed to join'); }
+    });
+
+  const handleLeave = (communityId: string) =>
+    communityActionLock.run(communityId, async () => {
+      try {
+        await communityApi.leave(communityId);
+        setCommunities(prev => prev.map(c => c.id === communityId ? { ...c, isMember: false, memberCount: Math.max(0, c.memberCount - 1) } : c));
+        if (selected?.id === communityId) setSelected(prev => prev ? { ...prev, isMember: false, memberCount: Math.max(0, prev.memberCount - 1) } : prev);
+        alert('Left community successfully.');
+        setSelected(null); // Return to list view
+      } catch (err: any) {
+        alert(err.message || 'Failed to leave community');
       }
-    } catch (err: any) { alert(err.message || 'Failed to join'); }
-    finally { setActionLoading(null); }
-  };
+    });
 
-  const handleLeave = async (communityId: string) => {
-    setActionLoading(communityId);
-    try {
-      await communityApi.leave(communityId);
-      setCommunities(prev => prev.map(c => c.id === communityId ? { ...c, isMember: false, memberCount: Math.max(0, c.memberCount - 1) } : c));
-      if (selected?.id === communityId) setSelected(prev => prev ? { ...prev, isMember: false, memberCount: Math.max(0, prev.memberCount - 1) } : prev);
-      alert('Left community successfully.');
-      setSelected(null); // Return to list view
-    } catch (err: any) {
-      alert(err.message || 'Failed to leave community');
-    } finally { setActionLoading(null); }
-  };
-
-  const handleRemoveMember = async (userId: string) => {
+  const handleRemoveMember = (userId: string) => {
     if (!selected) return;
-    try {
-      await communityApi.removeMember(selected.id, userId);
-      setSelected({ ...selected, members: selected.members?.filter(m => m.id !== userId) });
-    } catch (err: any) {
-      alert(err.message || 'Failed to remove member');
-    }
+    return memberActionLock.run(userId, async () => {
+      try {
+        await communityApi.removeMember(selected.id, userId);
+        setSelected(prev => prev ? { ...prev, members: prev.members?.filter(m => m.id !== userId) } : prev);
+      } catch (err: any) {
+        alert(err.message || 'Failed to remove member');
+      }
+    });
   };
 
-  const handleUpdateRole = async (userId: string, role: 'admin' | 'member') => {
+  const handleUpdateRole = (userId: string, role: 'admin' | 'member') => {
     if (!selected) return;
-    try {
-      await communityApi.updateMemberRole(selected.id, userId, role);
-      setSelected({
-        ...selected,
-        members: selected.members?.map(m => m.id === userId ? { ...m, role } : m)
-      });
-    } catch (err: any) {
-      alert(err.message || 'Failed to update role');
-    }
+    return memberActionLock.run(userId, async () => {
+      try {
+        await communityApi.updateMemberRole(selected.id, userId, role);
+        setSelected(prev => prev ? {
+          ...prev,
+          members: prev.members?.map(m => m.id === userId ? { ...m, role } : m)
+        } : prev);
+      } catch (err: any) {
+        alert(err.message || 'Failed to update role');
+      }
+    });
   };
 
-  const handleDeleteCommunity = async (communityId: string) => {
+  const handleDeleteCommunity = (communityId: string) => {
     if (!confirm('Are you sure you want to delete this community? This action cannot be undone.')) return;
-    setActionLoading(communityId);
-    try {
-      await communityApi.delete(communityId);
-      setCommunities(prev => prev.filter(c => c.id !== communityId));
-      if (selected?.id === communityId) setSelected(null);
-    } catch (err: any) {
-      alert(err.message || 'Failed to delete community');
-    } finally {
-      setActionLoading(null);
-    }
+    return communityActionLock.run(communityId, async () => {
+      try {
+        await communityApi.delete(communityId);
+        setCommunities(prev => prev.filter(c => c.id !== communityId));
+        if (selected?.id === communityId) setSelected(null);
+      } catch (err: any) {
+        alert(err.message || 'Failed to delete community');
+      }
+    });
   };
 
   // ✅ NEW: Sends the admin's edits (cover photo, link, guidelines) to the backend to be saved in MongoDB.
   // Previously, these settings were only stored in React state and would disappear on refresh.
-  const handleSaveCard = async () => {
+  const handleSaveCard = () => {
     if (!selected) return;
-    try {
-      await communityApi.update(selected.id, {  // calls PUT /api/community/:id
-        cover_photo: cardCoverPhoto,
-        link: cardLink,
-        guidelines_link: guidelinesLink
-      });
-      // Also update local state so the UI reflects the changes immediately without a refresh
-      setSelected({
-        ...selected,
-        cover_photo: cardCoverPhoto,
-        link: cardLink,
-        guidelines_link: guidelinesLink
-      });
-      setCommunities(prev => prev.map(c => c.id === selected.id ? { ...c, cover_photo: cardCoverPhoto, link: cardLink, guidelines_link: guidelinesLink } : c));
-      setIsEditingCard(false);
-    } catch (err: any) {
-      alert(err.message || 'Failed to update community settings');
-    }
+    return saveCardLock.run(async () => {
+      try {
+        await communityApi.update(selected.id, {  // calls PUT /api/community/:id
+          cover_photo: cardCoverPhoto,
+          link: cardLink,
+          guidelines_link: guidelinesLink
+        });
+        // Also update local state so the UI reflects the changes immediately without a refresh
+        setSelected(prev => prev ? {
+          ...prev,
+          cover_photo: cardCoverPhoto,
+          link: cardLink,
+          guidelines_link: guidelinesLink
+        } : prev);
+        setCommunities(prev => prev.map(c => c.id === selected.id ? { ...c, cover_photo: cardCoverPhoto, link: cardLink, guidelines_link: guidelinesLink } : c));
+        setIsEditingCard(false);
+      } catch (err: any) {
+        alert(err.message || 'Failed to update community settings');
+      }
+    });
   };
 
-  const handlePost = async () => {
+  const handlePost = () => {
     if (!postInput.trim() || !selected) return;
-    setSending(true);
-    try {
-      const res = await communityApi.createPost(selected.id, postInput.trim(), attachedPaperIds.length > 0 ? attachedPaperIds : undefined);
-      setSelected(prev => prev ? { ...prev, posts: [res.data, ...(prev.posts || [])], postCount: prev.postCount + 1 } : prev);
-      setPostInput('');
-      setAttachedPaperIds([]);
-    } catch (err: any) {
-      alert(err.message || 'Failed to post');
-    } finally {
-      setSending(false);
-    }
+    return postLock.run(async () => {
+      try {
+        const res = await communityApi.createPost(selected.id, postInput.trim(), attachedPaperIds.length > 0 ? attachedPaperIds : undefined);
+        setSelected(prev => prev ? { ...prev, posts: [res.data, ...(prev.posts || [])], postCount: prev.postCount + 1 } : prev);
+        setPostInput('');
+        setAttachedPaperIds([]);
+      } catch (err: any) {
+        alert(err.message || 'Failed to post');
+      }
+    });
   };
 
-  const handleDeletePost = async (postId: string) => {
+  const handleDeletePost = (postId: string) => {
     if (!selected) return;
-    try {
-      await communityApi.deletePost(selected.id, postId);
-      setSelected(prev => prev ? { ...prev, posts: prev.posts?.filter(p => p.id !== postId), postCount: Math.max(0, prev.postCount - 1) } : prev);
-    } catch (err) { console.error(err); }
+    return deletePostLock.run(postId, async () => {
+      try {
+        await communityApi.deletePost(selected.id, postId);
+        setSelected(prev => prev ? { ...prev, posts: prev.posts?.filter(p => p.id !== postId), postCount: Math.max(0, prev.postCount - 1) } : prev);
+      } catch (err) { console.error(err); }
+    });
   };
 
-  const handleCreate = async (e: React.FormEvent) => {
+  const handleCreate = (e: React.FormEvent) => {
     e.preventDefault();
     if (!createForm.name.trim()) return;
 
@@ -255,45 +266,46 @@ export function CommunityView({ onPaperSelect }: CommunityViewProps) {
       ? createForm.customSubject
       : createForm.subject;
 
-    setCreating(true);
-    try {
-      const icon = SUBJECT_ICONS[createForm.subject] || '🔬';
-      const res = await communityApi.create({
-        ...createForm,
-        subject: finalSubject,
-        icon
-      });
-      // Analytics Tracking: Track when new communities are formed
-      // This allows you to visualize community growth over time in the dashboard
-      logEvent(analytics, "create_community", {
-        community_name: createForm.name
-      });
-      setCommunities(prev => [res.data, ...prev]);
-      setShowCreate(false);
-      setCreateForm({
-        name: '',
-        description: '',
-        subject: SUBJECT_OPTIONS[0],
-        customSubject: '',
-        is_private: false,
-        allow_invites: true
-      });
-    } catch (err) { console.error(err); }
-    finally { setCreating(false); }
+    return createLock.run(async () => {
+      try {
+        const icon = SUBJECT_ICONS[createForm.subject] || '🔬';
+        const res = await communityApi.create({
+          ...createForm,
+          subject: finalSubject,
+          icon
+        });
+        // Analytics Tracking: Track when new communities are formed
+        // This allows you to visualize community growth over time in the dashboard
+        logEvent(analytics, "create_community", {
+          community_name: createForm.name
+        });
+        setCommunities(prev => [res.data, ...prev]);
+        setShowCreate(false);
+        setCreateForm({
+          name: '',
+          description: '',
+          subject: SUBJECT_OPTIONS[0],
+          customSubject: '',
+          is_private: false,
+          allow_invites: true
+        });
+      } catch (err) { console.error(err); }
+    });
   };
 
-  const handleHandleRequest = async (requestId: string, status: 'accepted' | 'rejected') => {
-    try {
-      await communityApi.handleJoinRequest(requestId, status);
-      setRequests(prev => prev.filter(r => r.id !== requestId && r._id !== requestId));
-      if (status === 'accepted' && selected) {
-        // Re-fetch the entire community to instantly pull down the fresh members list
-        // and add the newly approved user to the UI without requiring a page refresh
-        const res = await communityApi.getById(selected.id);
-        setSelected(res.data);
-      }
-    } catch (err) { console.error(err); }
-  };
+  const handleHandleRequest = (requestId: string, status: 'accepted' | 'rejected') =>
+    requestLock.run(requestId, async () => {
+      try {
+        await communityApi.handleJoinRequest(requestId, status);
+        setRequests(prev => prev.filter(r => r.id !== requestId && r._id !== requestId));
+        if (status === 'accepted' && selected) {
+          // Re-fetch the entire community to instantly pull down the fresh members list
+          // and add the newly approved user to the UI without requiring a page refresh
+          const res = await communityApi.getById(selected.id);
+          setSelected(res.data);
+        }
+      } catch (err) { console.error(err); }
+    });
 
   if (selected) {
     const adminMember = selected.members?.find(m => m.id === selected.created_by || m.role === 'admin');
@@ -336,6 +348,7 @@ export function CommunityView({ onPaperSelect }: CommunityViewProps) {
                     key={post.id}
                     post={post}
                     currentUser={currentUser}
+                    deleting={deletePostLock.isLocked(post.id)}
                     onDelete={handleDeletePost}
                     onPaperSelect={onPaperSelect}
                   />
@@ -394,10 +407,10 @@ export function CommunityView({ onPaperSelect }: CommunityViewProps) {
                     </div>
                     <button
                       onClick={handlePost}
-                      disabled={!postInput.trim() || sending}
+                      disabled={!postInput.trim() || postLock.isLocked}
                       className="px-6 py-2 bg-primary text-primary-foreground rounded-full text-sm font-bold hover:opacity-90 disabled:opacity-50 flex items-center gap-2"
                     >
-                      {sending ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
+                      {postLock.isLocked ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
                       Post
                     </button>
                   </div>
@@ -407,7 +420,11 @@ export function CommunityView({ onPaperSelect }: CommunityViewProps) {
                   <Lock className="w-10 h-10 text-muted-foreground/50 mx-auto mb-4" />
                   <h4 className="text-lg font-bold text-foreground mb-2">Join to Post</h4>
                   <p className="text-muted-foreground text-sm mb-6">You must join this community to participate in discussions.</p>
-                  <button onClick={() => handleJoin(selected.id)} className="px-6 py-2.5 bg-primary text-primary-foreground rounded-full font-bold text-sm">
+                  <button
+                    disabled={communityActionLock.isLocked(selected.id)}
+                    onClick={() => handleJoin(selected.id)}
+                    className="px-6 py-2.5 bg-primary text-primary-foreground rounded-full font-bold text-sm disabled:opacity-50"
+                  >
                     Join Community
                   </button>
                 </div>
@@ -434,6 +451,7 @@ export function CommunityView({ onPaperSelect }: CommunityViewProps) {
                   <h3 className="text-[17px] font-bold text-foreground">About {selected.name}</h3>
                   {isAdmin && (
                     <button
+                      disabled={saveCardLock.isLocked}
                       onClick={() => {
                         if (isEditingCard) {
                           handleSaveCard();
@@ -441,9 +459,9 @@ export function CommunityView({ onPaperSelect }: CommunityViewProps) {
                           setIsEditingCard(true);
                         }
                       }}
-                      className="text-xs font-bold text-muted-foreground hover:text-primary transition-colors"
+                      className="text-xs font-bold text-muted-foreground hover:text-primary transition-colors disabled:opacity-50"
                     >
-                      {isEditingCard ? 'Save' : 'Edit'}
+                      {isEditingCard ? (saveCardLock.isLocked ? 'Saving...' : 'Save') : 'Edit'}
                     </button>
                   )}
                 </div>
@@ -511,16 +529,18 @@ export function CommunityView({ onPaperSelect }: CommunityViewProps) {
                 <div className="border-t border-border/50 pt-5 mt-5 flex flex-col gap-2">
                   {selected.isMember && (
                     <button
+                      disabled={communityActionLock.isLocked(selected.id)}
                       onClick={() => handleLeave(selected.id)}
-                      className="text-[13px] font-medium text-red-500 hover:bg-red-500/10 px-3 py-2 rounded-lg text-left transition-colors flex items-center gap-3"
+                      className="text-[13px] font-medium text-red-500 hover:bg-red-500/10 px-3 py-2 rounded-lg text-left transition-colors flex items-center gap-3 disabled:opacity-50"
                     >
                       <LogOut className="w-4 h-4" /> Leave Community
                     </button>
                   )}
                   {isAdmin && (
                     <button
+                      disabled={communityActionLock.isLocked(selected.id)}
                       onClick={() => handleDeleteCommunity(selected.id)}
-                      className="text-[13px] font-medium text-red-500 hover:bg-red-500/10 px-3 py-2 rounded-lg text-left transition-colors flex items-center gap-3"
+                      className="text-[13px] font-medium text-red-500 hover:bg-red-500/10 px-3 py-2 rounded-lg text-left transition-colors flex items-center gap-3 disabled:opacity-50"
                     >
                       <Trash2 className="w-4 h-4" /> Delete Community
                     </button>
@@ -566,24 +586,27 @@ export function CommunityView({ onPaperSelect }: CommunityViewProps) {
                       <div className="opacity-0 group-hover:opacity-100 flex items-center gap-1 transition-all shrink-0">
                         {m.role !== 'admin' ? (
                           <button
+                            disabled={memberActionLock.isLocked(m.id)}
                             onClick={() => handleUpdateRole(m.id, 'admin')}
-                            className="p-1.5 text-muted-foreground hover:text-emerald-500 hover:bg-emerald-500/10 rounded-md text-[9px] font-bold uppercase tracking-wider"
+                            className="p-1.5 text-muted-foreground hover:text-emerald-500 hover:bg-emerald-500/10 rounded-md text-[9px] font-bold uppercase tracking-wider disabled:opacity-50"
                             title="Promote to admin"
                           >
                             Promote
                           </button>
                         ) : (
                           <button
+                            disabled={memberActionLock.isLocked(m.id)}
                             onClick={() => handleUpdateRole(m.id, 'member')}
-                            className="p-1.5 text-muted-foreground hover:text-orange-500 hover:bg-orange-500/10 rounded-md text-[9px] font-bold uppercase tracking-wider"
+                            className="p-1.5 text-muted-foreground hover:text-orange-500 hover:bg-orange-500/10 rounded-md text-[9px] font-bold uppercase tracking-wider disabled:opacity-50"
                             title="Demote to member"
                           >
                             Demote
                           </button>
                         )}
                         <button
+                          disabled={memberActionLock.isLocked(m.id)}
                           onClick={() => handleRemoveMember(m.id)}
-                          className="p-1.5 text-muted-foreground hover:text-red-500 hover:bg-red-500/10 rounded-md transition-all"
+                          className="p-1.5 text-muted-foreground hover:text-red-500 hover:bg-red-500/10 rounded-md transition-all disabled:opacity-50"
                           title="Remove member"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -619,14 +642,16 @@ export function CommunityView({ onPaperSelect }: CommunityViewProps) {
                       </div>
                       <div className="flex items-center gap-2">
                         <button
+                          disabled={requestLock.isLocked(req.id || req._id)}
                           onClick={() => handleHandleRequest(req.id || req._id, 'accepted')}
-                          className="flex-1 py-1.5 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 rounded-lg text-[11px] font-bold uppercase tracking-wider transition-colors"
+                          className="flex-1 py-1.5 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 rounded-lg text-[11px] font-bold uppercase tracking-wider transition-colors disabled:opacity-50"
                         >
                           Approve
                         </button>
                         <button
+                          disabled={requestLock.isLocked(req.id || req._id)}
                           onClick={() => handleHandleRequest(req.id || req._id, 'rejected')}
-                          className="flex-1 py-1.5 bg-red-500/10 hover:bg-red-500/20 text-red-600 rounded-lg text-[11px] font-bold uppercase tracking-wider transition-colors"
+                          className="flex-1 py-1.5 bg-red-500/10 hover:bg-red-500/20 text-red-600 rounded-lg text-[11px] font-bold uppercase tracking-wider transition-colors disabled:opacity-50"
                         >
                           Deny
                         </button>
@@ -734,8 +759,9 @@ export function CommunityView({ onPaperSelect }: CommunityViewProps) {
                     </span>
                   ) : (
                     <button
+                      disabled={communityActionLock.isLocked(c.id)}
                       onClick={(e) => { e.stopPropagation(); handleJoin(c.id); }}
-                      className="text-[10px] font-black text-primary uppercase tracking-widest hover:underline underline-offset-4 shrink-0"
+                      className="text-[10px] font-black text-primary uppercase tracking-widest hover:underline underline-offset-4 shrink-0 disabled:opacity-50"
                     >
                       {c.is_private ? 'Req. Join' : 'Join'}
                     </button>
@@ -830,10 +856,10 @@ export function CommunityView({ onPaperSelect }: CommunityViewProps) {
 
                 <button
                   type="submit"
-                  disabled={creating || !createForm.name.trim()}
+                  disabled={createLock.isLocked || !createForm.name.trim()}
                   className="w-full py-5 bg-primary text-primary-foreground rounded-[24px] font-black uppercase tracking-[0.2em] text-xs hover:shadow-2xl hover:shadow-primary/20 transition-all flex items-center justify-center gap-4 disabled:opacity-50"
                 >
-                  {creating ? <Loader2 className="w-6 h-6 animate-spin" /> : <Sparkles className="w-6 h-6" />}
+                  {createLock.isLocked ? <Loader2 className="w-6 h-6 animate-spin" /> : <Sparkles className="w-6 h-6" />}
                   Ignite Community
                 </button>
               </form>
@@ -845,9 +871,10 @@ export function CommunityView({ onPaperSelect }: CommunityViewProps) {
   );
 }
 
-function PostCard({ post, currentUser, onDelete, onPaperSelect }: { post: CommunityPost; currentUser: UserProfile | null; onDelete: (postId: string) => void; onPaperSelect?: (paperId: string) => void }) {
+function PostCard({ post, currentUser, deleting = false, onDelete, onPaperSelect }: { post: CommunityPost; currentUser: UserProfile | null; deleting?: boolean; onDelete: (postId: string) => void; onPaperSelect?: (paperId: string) => void }) {
   const [showMenu, setShowMenu] = useState(false);
   const [isSaved, setIsSaved] = useState(false);
+  const saveAttachedLock = useAsyncLock();
 
   // \u2705 BACKWARD COMPAT FIX: The new backend sends 'papers' (array of multiple papers).
   // But the old backend on Render/Vercel might still send 'paper' (a single object).
@@ -896,11 +923,12 @@ function PostCard({ post, currentUser, onDelete, onPaperSelect }: { post: Commun
               <div className="absolute right-0 top-full mt-1 z-10 flex flex-col gap-1 w-32 shadow-xl">
                 {(currentUser?.id === post.user_id || currentUser?.name === post.author?.name) && (
                   <button
+                    disabled={deleting}
                     onClick={() => {
                       onDelete(post.id);
                       setShowMenu(false);
                     }}
-                    className="bg-red-500 text-white px-4 py-2.5 rounded-lg text-sm font-bold shadow-lg hover:bg-red-600 text-left transition-colors"
+                    className="bg-red-500 text-white px-4 py-2.5 rounded-lg text-sm font-bold shadow-lg hover:bg-red-600 text-left transition-colors disabled:opacity-50"
                   >
                     Delete
                   </button>
@@ -943,14 +971,17 @@ function PostCard({ post, currentUser, onDelete, onPaperSelect }: { post: Commun
       {attachedPapers.length > 0 && (
         <div className="flex items-center justify-end border-t border-border/40 pt-4 px-2 mt-4">
           <button
-            disabled={isSaved}
+            disabled={isSaved || saveAttachedLock.isLocked}
             onClick={() => {
-              setIsSaved(true);
-              Promise.all(attachedPapers.map((paper: any) => papersApi.toggleSave(paper.id)))
-                .catch(err => {
+              saveAttachedLock.run(async () => {
+                setIsSaved(true);
+                try {
+                  await Promise.all(attachedPapers.map((paper: any) => papersApi.toggleSave(paper.id)));
+                } catch (err) {
                   console.error('Failed to save paper to library', err);
                   setIsSaved(false);
-                });
+                }
+              });
             }}
             className={`flex items-center gap-2 text-[13px] font-medium px-4 py-2 rounded-full transition-colors ${isSaved
                 ? 'text-pink-600 bg-pink-100 cursor-default'

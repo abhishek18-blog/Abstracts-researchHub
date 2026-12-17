@@ -19,6 +19,8 @@ interface ResearchPaperCardProps {
   onPaperClick?: () => void;
   onToggleSave?: () => void;
   onDelete?: (id: string) => void;
+  saving?: boolean;
+  deleting?: boolean;
 }
 
 export function ResearchPaperCard({
@@ -36,6 +38,8 @@ export function ResearchPaperCard({
   onPaperClick,
   onToggleSave,
   onDelete,
+  saving = false,
+  deleting = false,
 }: ResearchPaperCardProps) {
   const [isAbstractExpanded, setIsAbstractExpanded] = useState(false);
 
@@ -47,13 +51,14 @@ export function ResearchPaperCard({
       {/* Delete button (Top Right) */}
       {onDelete && (
         <button
+          disabled={deleting}
           onClick={(e) => {
             e.stopPropagation();
             if (window.confirm('Are you sure you want to permanently delete this paper from the database? This action cannot be undone.')) {
               onDelete(id);
             }
           }}
-          className="absolute top-4 right-4 p-2 text-muted-foreground hover:text-destructive hover:bg-destructive/10 rounded-xl transition-all opacity-0 group-hover/card:opacity-100 z-10"
+          className="absolute top-4 right-4 p-2 text-muted-foreground hover:text-destructive hover:bg-destructive/10 rounded-xl transition-all opacity-0 group-hover/card:opacity-100 z-10 disabled:opacity-50 disabled:cursor-not-allowed"
           title="Delete Paper"
         >
           <Trash2 className="w-4 h-4" />
@@ -180,11 +185,12 @@ export function ResearchPaperCard({
         )}
         <div className="flex-1"></div>
         <button
+          disabled={saving}
           onClick={(e) => {
             e.stopPropagation();
             onToggleSave?.();
           }}
-          className={`flex items-center gap-2 text-[10px] font-black uppercase tracking-widest transition-all px-4 py-2 rounded-xl border ${saved
+          className={`flex items-center gap-2 text-[10px] font-black uppercase tracking-widest transition-all px-4 py-2 rounded-xl border disabled:opacity-60 disabled:cursor-not-allowed ${saved
               ? 'bg-primary/10 text-primary border-primary/20'
               : 'text-muted-foreground hover:bg-muted border-transparent hover:border-border'
             }`}
