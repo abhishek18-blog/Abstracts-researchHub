@@ -28,6 +28,7 @@
 // ============================================================================
 
 import { Paper, SavedPaper } from '../models/index.js';
+import { derivePaperTags, resolvePdfUrl } from '../utils/paperTags.js';
 import dotenv from 'dotenv';
 dotenv.config();
 
@@ -122,7 +123,7 @@ async function searchSemanticScholar(q, limit, offset, useApiKey = true, options
       citations: paper.citationCount || 0,
       abstract: paper.abstract || '',
       url: paper.url || null,
-      pdfUrl: paper.openAccessPdf?.url || null,
+      pdfUrl: paper.openAccessPdf?.url || (paper.externalIds?.ArXiv ? `https://arxiv.org/pdf/${paper.externalIds.ArXiv}` : null),
       doi: paper.externalIds?.DOI || null,
       source: (useApiKey && apiKey) ? 'Semantic Scholar (Official)' : 'Semantic Scholar',
     })),
@@ -156,8 +157,13 @@ async function searchOpenAlex(q, limit, offset, options = {}) {
   const data = await response.json();
   return {
     papers: (data.results || []).map((work) => {
-      const pdfUrl = work.open_access?.oa_url || work.primary_location?.pdf_url || null;
       const sourceUrl = work.primary_location?.landing_page_url || work.doi || null;
+      const doi = work.doi?.replace('https://doi.org/', '') || null;
+      const pdfUrl = resolvePdfUrl({
+        pdf_url: work.open_access?.oa_url || work.primary_location?.pdf_url || null,
+        source_url: sourceUrl,
+        doi,
+      });
 
       // Reconstruct human-readable text from OpenAlex's inverted position index
       let abstract = '';
@@ -181,7 +187,7 @@ async function searchOpenAlex(q, limit, offset, options = {}) {
         abstract,
         url: sourceUrl,
         pdfUrl,
-        doi: work.doi?.replace('https://doi.org/', '') || null,
+        doi,
         source: 'OpenAlex',
       };
     }),
@@ -431,30 +437,62 @@ export async function searchExternalPapers(req, res) {
 export async function importExternalPaper(req, res) {
   try {
     const { title, authors, year, citations, abstract, url, pdfUrl, doi, externalId } = req.body;
-    if (!title) {
+    // Edge case: reject non-string titles (avoids escapeRegex TypeError / 500) and
+    // whitespace-only titles, and trim padding so "  Title  " still matches "Title".
+    const cleanTitle = typeof title === 'string' ? title.trim() : '';
+    if (!cleanTitle) {
       return res.status(400).json({ success: false, error: 'Paper title is required' });
     }
 
-    // Input Length Validation (Storage Exhaustion Defense)
-    if (title.length > 500) {
+    // Input Length & Type Validation (Storage Exhaustion & Operator Injection Defense)
+    if (cleanTitle.length > 500) {
       return res.status(400).json({ success: false, error: 'Paper title must be 500 characters or fewer' });
     }
-    if (abstract && abstract.length > 20000) {
+    const cleanAbstract = typeof abstract === 'string' ? abstract : '';
+    if (cleanAbstract.length > 20000) {
       return res.status(400).json({ success: false, error: 'Abstract must be 20,000 characters or fewer' });
     }
-    if (url && url.length > 1000) {
+    const cleanUrl = typeof url === 'string' ? url : null;
+    if (cleanUrl && cleanUrl.length > 1000) {
       return res.status(400).json({ success: false, error: 'URL must be 1000 characters or fewer' });
     }
+    // Edge case: coerce non-string optional fields to null so JSON objects like { $ne: null }
+    // cannot slip into the MongoDB $or duplicate-lookup query as operators.
+    const rawPdfUrl = typeof pdfUrl === 'string' && pdfUrl.trim() ? pdfUrl.trim() : null;
+    const cleanDoi = typeof doi === 'string' && doi.trim() ? doi.trim() : null;
+    const cleanExternalId = typeof externalId === 'string' && externalId.trim() ? externalId.trim() : null;
+    const cleanPdfUrl = resolvePdfUrl({ pdf_url: rawPdfUrl, source_url: cleanUrl, doi: cleanDoi });
 
     // Duplicate Check: Match by normalized title, DOI, or provider externalId
-    const orConditions = [{ title: new RegExp('^' + escapeRegex(title) + '$', 'i') }];
-    if (doi) orConditions.push({ doi });
-    if (externalId) orConditions.push({ external_id: externalId });
+    const orConditions = [{ title: new RegExp('^' + escapeRegex(cleanTitle) + '$', 'i') }];
+    if (cleanDoi) orConditions.push({ doi: cleanDoi });
+    if (cleanExternalId) orConditions.push({ external_id: cleanExternalId });
 
     const existing = await Paper.findOne({ $or: orConditions });
 
     if (existing) {
-      // Check if THIS user already bookmarked the shared Paper record
+      // Backfill missing URLs or derived tags on previously imported records
+      let updatedExisting = false;
+      if (!existing.pdf_url && cleanPdfUrl) {
+        existing.pdf_url = cleanPdfUrl;
+        updatedExisting = true;
+      }
+      if (!existing.source_url && cleanUrl) {
+        existing.source_url = cleanUrl;
+        updatedExisting = true;
+      }
+      const nextTags = derivePaperTags(existing);
+      const currentTags = Array.isArray(existing.tags) ? existing.tags : [];
+      if (nextTags.length !== currentTags.length || nextTags.some((t, i) => currentTags[i] !== t)) {
+        existing.tags = nextTags;
+        updatedExisting = true;
+      }
+      if (updatedExisting) {
+        await existing.save();
+      }
+
+      // Edge case (multi-user save): existing Paper may have been imported by another user,
+      // so only return 409 if THIS user already has a SavedPaper bookmark for it.
       const alreadySaved = await SavedPaper.findOne({
         user_id: req.userId,
         paper_id: existing._id,
@@ -483,22 +521,24 @@ export async function importExternalPaper(req, res) {
     }
 
     // Auto-generate tags based on metadata attributes
-    const tags = [];
-    if (pdfUrl) tags.push('PDF Available');
-    if (citations > 1000) tags.push('Highly Cited');
+    const tags = derivePaperTags({
+      pdf_url: cleanPdfUrl,
+      year: year || 'N/A',
+      citations: citations || 0,
+    });
 
     // Create local Paper record
     const paper = new Paper({
-      title,
+      title: cleanTitle,
       authors: Array.isArray(authors) ? authors : [authors || 'Unknown'],
       year: year || 'N/A',
       citations: citations || 0,
       tags,
-      abstract: abstract || '',
-      pdf_url: pdfUrl || null,
-      source_url: url || null,
-      doi: doi || null,
-      external_id: externalId || null,
+      abstract: cleanAbstract,
+      pdf_url: cleanPdfUrl,
+      source_url: cleanUrl,
+      doi: cleanDoi,
+      external_id: cleanExternalId,
     });
 
     await paper.save();

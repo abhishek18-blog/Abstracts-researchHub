@@ -4,6 +4,7 @@ import {
   FileText, Users, Calendar, ExternalLink, BarChart3, Clock
 } from 'lucide-react';
 import { projectsApi, papersApi, type Project, type Paper } from '../services/api';
+import { getDisplayTags, resolvePdfUrl } from '../utils/paperTags';
 import { Badge } from './ui/badge';
 import { Progress } from './ui/progress';
 import { useKeyedLock } from '../hooks/useActionLock';
@@ -173,24 +174,29 @@ export function ProjectDetailView({ projectId, onBack }: ProjectDetailViewProps)
                 </button>
               </div>
             ) : (
-              papers.map(paper => (
+              papers.map(paper => {
+                const resolvedPdfUrl = resolvePdfUrl(paper);
+                const displayTags = getDisplayTags({ ...paper, pdf_url: resolvedPdfUrl });
+                return (
                 <div key={paper.id} className="bg-white border border-[#E5E7EB] rounded-xl p-5 hover:shadow-sm transition-shadow group">
                   <div className="flex items-start justify-between gap-4">
                     <div className="min-w-0 flex-1">
                       {/* Tags */}
                       <div className="flex flex-wrap gap-1.5 mb-2">
-                        {paper.tags?.map((tag, i) => (
+                        {displayTags.map((tag, i) => (
                           <Badge
                             key={i}
                             className={
                               tag === 'Highly Cited'
                                 ? 'bg-[#FEF3C7] text-[#92400E] text-[10px]'
+                                : tag === 'New'
+                                ? 'bg-[#DBEAFE] text-[#1E40AF] text-[10px]'
                                 : tag === 'PDF Available'
                                 ? 'bg-[#D1FAE5] text-[#065F46] text-[10px]'
                                 : 'bg-[#E5E7EB] text-[#374151] text-[10px]'
                             }
                           >
-                            {tag}
+                            {tag === 'PDF Available' ? '📄 ' : ''}{tag}
                           </Badge>
                         ))}
                       </div>
@@ -220,9 +226,9 @@ export function ProjectDetailView({ projectId, onBack }: ProjectDetailViewProps)
 
                       {/* Actions */}
                       <div className="flex items-center gap-3 mt-3">
-                        {(paper.source_url || paper.pdf_url) && (
+                        {(paper.source_url || resolvedPdfUrl) && (
                           <a
-                            href={paper.source_url || paper.pdf_url || '#'}
+                            href={paper.source_url || resolvedPdfUrl || '#'}
                             target="_blank"
                             rel="noopener noreferrer"
                             className="flex items-center gap-1 text-xs text-[#1E40AF] hover:underline"
@@ -230,9 +236,9 @@ export function ProjectDetailView({ projectId, onBack }: ProjectDetailViewProps)
                             <ExternalLink className="w-3 h-3" /> View Paper
                           </a>
                         )}
-                        {paper.pdf_url && (
+                        {resolvedPdfUrl && (
                           <a
-                            href={paper.pdf_url}
+                            href={resolvedPdfUrl}
                             target="_blank"
                             rel="noopener noreferrer"
                             className="flex items-center gap-1 text-xs text-[#065F46] hover:underline"
@@ -254,7 +260,8 @@ export function ProjectDetailView({ projectId, onBack }: ProjectDetailViewProps)
                     </button>
                   </div>
                 </div>
-              ))
+                );
+              })
             )}
           </div>
 

@@ -71,6 +71,7 @@ export interface Paper {
   abstract: string;
   pdf_url: string | null;
   source_url: string | null;
+  doi?: string | null;
   saved?: boolean;
   readingProgress?: number;
   created_at: string;

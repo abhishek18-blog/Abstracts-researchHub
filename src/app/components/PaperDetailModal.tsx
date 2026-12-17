@@ -5,6 +5,7 @@ import { Progress } from './ui/progress';
 import { CitationToggle } from './CitationToggle';
 import { papersApi, type Paper } from '../services/api';
 import { useAsyncLock } from '../hooks/useActionLock';
+import { getDisplayTags, resolvePdfUrl } from '../utils/paperTags';
 
 interface PaperDetailModalProps {
   paperId: string | null;
@@ -59,6 +60,9 @@ export function PaperDetailModal({ paperId, onClose }: PaperDetailModalProps) {
 
   if (!paperId) return null;
 
+  const resolvedPdfUrl = paper ? resolvePdfUrl(paper) : null;
+  const displayTags = paper ? getDisplayTags({ ...paper, pdf_url: resolvedPdfUrl }) : [];
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center">
       {/* Backdrop */}
@@ -79,8 +83,8 @@ export function PaperDetailModal({ paperId, onClose }: PaperDetailModalProps) {
             <div className="sticky top-0 bg-white/95 backdrop-blur-sm border-b border-[#E5E7EB] px-8 py-5 flex items-start justify-between z-10">
               <div className="flex-1 pr-4">
                 <div className="flex flex-wrap gap-2 mb-3">
-                  {paper.tags.map((tag, i) => {
-                    const isPdf = tag === 'PDF Available' && paper.pdf_url;
+                  {displayTags.map((tag, i) => {
+                    const isPdf = tag === 'PDF Available' && resolvedPdfUrl;
                     const cls =
                       tag === 'Highly Cited'
                         ? 'bg-[#FEF3C7] text-[#92400E]'
@@ -88,7 +92,7 @@ export function PaperDetailModal({ paperId, onClose }: PaperDetailModalProps) {
                         ? 'bg-[#DBEAFE] text-[#1E40AF]'
                         : 'bg-[#D1FAE5] text-[#065F46]';
                     return isPdf ? (
-                      <a key={i} href={paper.pdf_url!} target="_blank" rel="noopener noreferrer">
+                      <a key={i} href={resolvedPdfUrl!} target="_blank" rel="noopener noreferrer">
                         <Badge className={`${cls} cursor-pointer hover:opacity-80`}>📄 {tag}</Badge>
                       </a>
                     ) : (
@@ -179,9 +183,9 @@ export function PaperDetailModal({ paperId, onClose }: PaperDetailModalProps) {
                     View on Web
                   </a>
                 )}
-                {paper.pdf_url && (
+                {resolvedPdfUrl && (
                   <a
-                    href={paper.pdf_url}
+                    href={resolvedPdfUrl}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="flex items-center gap-2 px-5 py-2.5 bg-[#065F46] text-white rounded-lg hover:bg-[#047857] transition-colors text-sm font-medium"
@@ -189,7 +193,7 @@ export function PaperDetailModal({ paperId, onClose }: PaperDetailModalProps) {
                     📄 Open PDF
                   </a>
                 )}
-                {!paper.source_url && !paper.pdf_url && (
+                {!paper.source_url && !resolvedPdfUrl && (
                   <span className="text-sm text-[#9CA3AF] italic">No external link available</span>
                 )}
                 <button

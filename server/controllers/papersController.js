@@ -1,4 +1,5 @@
 import { Paper, SavedPaper, ReadingProgress, Project, AbstractHighlight } from '../models/index.js';
+import { derivePaperTags, enrichPaperData, resolvePdfUrl } from '../utils/paperTags.js';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -74,7 +75,7 @@ export const getAllPapers = async (req, res) => {
     const result = papers
       .filter(paper => paper) // skip any null/undefined entries
       .map(paper => ({
-        ...paper.toJSON(),
+        ...enrichPaperData(paper.toJSON()),
         saved: savedSet.has(String(paper._id)),                    // instant lookup from Set
         readingProgress: progressMap.get(String(paper._id))       // instant lookup from Map
       }));
@@ -174,7 +175,7 @@ export const getPaperById = async (req, res) => {
       }
     }
 
-    const responseData = paper.toJSON();
+    const responseData = enrichPaperData(paper.toJSON());
     if (fetchedAbstract && fetchedAbstract.trim().length >= 20) {
       responseData.abstract = fetchedAbstract;
     }
@@ -216,14 +217,15 @@ export const createPaper = async (req, res) => {
       return res.status(400).json({ success: false, error: 'source_url must be 1000 characters or fewer' });
     }
 
+    const resolvedPdfUrl = resolvePdfUrl({ pdf_url, source_url });
     const paper = new Paper({
       title: title.trim(),
       authors: Array.isArray(authors) ? authors : [authors],
       year,
       citations: citations || 0,
-      tags: tags || [],
+      tags: derivePaperTags({ tags: tags || [], pdf_url: resolvedPdfUrl, year, citations }),
       abstract: abstract ? abstract.trim() : '',
-      pdf_url: pdf_url || null,
+      pdf_url: resolvedPdfUrl,
       source_url: source_url || null
     });
 

@@ -1,4 +1,5 @@
 import { Project, Paper, ReadingProgress, SavedPaper } from '../models/index.js';
+import { enrichPaperData } from '../utils/paperTags.js';
 
 export const getAllProjects = async (req, res) => {
   try {
@@ -51,7 +52,7 @@ export const getProjectById = async (req, res) => {
       const progressEntry = await ReadingProgress.findOne({ user_id: req.userId, paper_id: paper._id });
 
       papers.push({
-        ...paper.toJSON(),
+        ...enrichPaperData(paper.toJSON()),
         saved: !!savedEntry,
         readingProgress: progressEntry ? progressEntry.progress : undefined,
       });

@@ -3,6 +3,7 @@ import { FileText, Users, Calendar, ExternalLink, Bookmark, BookmarkCheck, Trash
 import { Badge } from './ui/badge';
 import { Progress } from './ui/progress';
 import { AbstractViewPaper } from './AbstractViewPaper';
+import { getDisplayTags, resolvePdfUrl } from '../utils/paperTags';
 
 interface ResearchPaperCardProps {
   id: string;
@@ -16,6 +17,7 @@ interface ResearchPaperCardProps {
   saved?: boolean;
   pdf_url?: string | null;
   source_url?: string | null;
+  doi?: string | null;
   onPaperClick?: () => void;
   onToggleSave?: () => void;
   onDelete?: (id: string) => void;
@@ -35,6 +37,7 @@ export function ResearchPaperCard({
   saved = false,
   pdf_url,
   source_url,
+  doi,
   onPaperClick,
   onToggleSave,
   onDelete,
@@ -42,6 +45,8 @@ export function ResearchPaperCard({
   deleting = false,
 }: ResearchPaperCardProps) {
   const [isAbstractExpanded, setIsAbstractExpanded] = useState(false);
+  const resolvedPdfUrl = resolvePdfUrl({ pdf_url, source_url, doi });
+  const displayTags = getDisplayTags({ tags, pdf_url: resolvedPdfUrl, source_url, doi, year, citations });
 
   return (
     <div
@@ -67,9 +72,9 @@ export function ResearchPaperCard({
 
       {/* Tags */}
       <div className="flex flex-wrap gap-2 mb-4 mr-8">
-        {tags.map((tag, index) => {
+        {displayTags.map((tag, index) => {
           const isPdf = tag === 'PDF Available';
-          const pdfLink = isPdf && pdf_url ? pdf_url : null;
+          const pdfLink = isPdf && resolvedPdfUrl ? resolvedPdfUrl : null;
           const badgeClass =
             tag === 'Highly Cited'
               ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-400 border-amber-200/50'
@@ -163,9 +168,9 @@ export function ResearchPaperCard({
 
       {/* Actions */}
       <div className="flex items-center gap-4 pt-4 border-t border-border">
-        {source_url || pdf_url ? (
+        {source_url || resolvedPdfUrl ? (
           <a
-            href={source_url || pdf_url || '#'}
+            href={source_url || resolvedPdfUrl || '#'}
             target="_blank"
             rel="noopener noreferrer"
             onClick={(e) => e.stopPropagation()}
