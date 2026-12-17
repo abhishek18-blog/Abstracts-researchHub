@@ -454,7 +454,32 @@ export async function importExternalPaper(req, res) {
     const existing = await Paper.findOne({ $or: orConditions });
 
     if (existing) {
-      return res.status(409).json({ success: false, error: 'Paper already in your library', data: existing.toJSON() });
+      // Check if THIS user already bookmarked the shared Paper record
+      const alreadySaved = await SavedPaper.findOne({
+        user_id: req.userId,
+        paper_id: existing._id,
+      });
+
+      if (alreadySaved) {
+        return res.status(409).json({
+          success: false,
+          error: 'Paper already in your library',
+          data: existing.toJSON(),
+        });
+      }
+
+      // Link the existing shared Paper to this user's SavedPaper bookmarks
+      try {
+        await new SavedPaper({
+          user_id: req.userId,
+          paper_id: existing._id,
+        }).save();
+      } catch (saveErr) {
+        // Ignore duplicate-key race (code 11000) if another concurrent request just saved it
+        if (saveErr?.code !== 11000) throw saveErr;
+      }
+
+      return res.status(201).json({ success: true, data: existing.toJSON() });
     }
 
     // Auto-generate tags based on metadata attributes
@@ -476,14 +501,13 @@ export async function importExternalPaper(req, res) {
       external_id: externalId || null,
     });
 
-    const savedPaper = await paper.save();
+    await paper.save();
 
     // Automatically create a bookmark record for the authenticated user
-    const userSave = new SavedPaper({
+    await new SavedPaper({
       user_id: req.userId,
-      paper_id: paper._id
-    });
-    await userSave.save();
+      paper_id: paper._id,
+    }).save();
 
     res.status(201).json({ success: true, data: paper.toJSON() });
   } catch (error) {
