@@ -37,6 +37,7 @@ export function AuthScreen({ onLogin, onCancel, customTitle, customSubtitle, def
         if (isForgot) {
           const res = await fetch(`${BASE_URL}/auth/forgot-password`, {
             method: 'POST',
+            credentials: 'include',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ email }),
           });
@@ -53,6 +54,7 @@ export function AuthScreen({ onLogin, onCancel, customTitle, customSubtitle, def
         const body = isLogin ? { email, password } : { name, email, password };
         const res = await fetch(`${BASE_URL}/auth/${isLogin ? 'login' : 'register'}`, {
           method: 'POST',
+          credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(body),
         });
@@ -79,6 +81,7 @@ export function AuthScreen({ onLogin, onCancel, customTitle, customSubtitle, def
         
         const res = await fetch(`${BASE_URL}/auth/google`, {
           method: 'POST',
+          credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ token }),
         });

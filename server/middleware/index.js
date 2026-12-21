@@ -87,7 +87,7 @@ export const ALLOWED_ORIGINS = [
   'http://localhost:5174',
   'http://localhost:3000',
   'http://localhost:3001',
-  process.env.FRONTEND_URL,
+  ...(process.env.FRONTEND_URL ? process.env.FRONTEND_URL.split(',').map(origin => origin.trim()) : []),
   'https://abstracts-research-hub.vercel.app',
   'https://abstracts-researchhub.onrender.com'
 ]
@@ -133,6 +133,11 @@ export const createRateLimiter = (windowMs, max, error, extra = {}) =>
 
 // Error handling middleware
 export function errorHandler(err, req, res, next) {
+  if (err.message === 'Not allowed by CORS') {
+    console.warn(`🚨 [CORS BLOCKED]: ${req.method} ${req.originalUrl} from origin ${req.headers.origin}`);
+    return res.status(403).json({ success: false, error: 'Not allowed by CORS' });
+  }
+
   console.error('Unhandled error:', err);
 
   if (err.name === 'MulterError') {
