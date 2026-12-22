@@ -162,13 +162,13 @@ export function AuthScreen({ onLogin, onCancel, customTitle, customSubtitle, def
               <div className="space-y-2">
                 <label className="text-[10px] font-black text-white/30 uppercase tracking-widest ml-1">Full Name</label>
                 <div className="relative group">
-                  <User className="absolute left-5 top-1/2 -translate-y-1/2 w-5 h-5 text-white/20 group-focus-within:text-blue-400 transition-colors" />
+                  <User className="absolute left-5 top-1/2 -translate-y-1/2 w-5 h-5 text-white/50 group-focus-within:text-blue-400 transition-colors z-10 pointer-events-none" />
                   <input
                     type="text"
                     required
                     value={name}
                     onChange={e => setName(e.target.value)}
-                    className="w-full pl-14 pr-6 py-4.5 bg-white/5 border border-white/10 rounded-2xl text-white placeholder-white/10 focus:ring-2 focus:ring-blue-500/50 outline-none transition-all"
+                    className="auth-dark-input w-full pl-14 pr-6 py-4.5 bg-white/5 border border-white/10 rounded-2xl text-white placeholder-white/30 focus:ring-2 focus:ring-blue-500/50 outline-none transition-all"
                     placeholder="Your Name"
                   />
                 </div>
@@ -178,13 +178,13 @@ export function AuthScreen({ onLogin, onCancel, customTitle, customSubtitle, def
             <div className="space-y-2">
               <label className="text-[10px] font-black text-white/30 uppercase tracking-widest ml-1">Email</label>
               <div className="relative group">
-                <Mail className="absolute left-5 top-1/2 -translate-y-1/2 w-5 h-5 text-white/20 group-focus-within:text-blue-400 transition-colors" />
+                <Mail className="absolute left-5 top-1/2 -translate-y-1/2 w-5 h-5 text-white/50 group-focus-within:text-blue-400 transition-colors z-10 pointer-events-none" />
                 <input
                   type="email"
                   required
                   value={email}
                   onChange={e => setEmail(e.target.value)}
-                  className="w-full pl-14 pr-6 py-4.5 bg-white/5 border border-white/10 rounded-2xl text-white placeholder-white/10 focus:ring-2 focus:ring-blue-500/50 outline-none transition-all"
+                  className="auth-dark-input w-full pl-14 pr-6 py-4.5 bg-white/5 border border-white/10 rounded-2xl text-white placeholder-white/30 focus:ring-2 focus:ring-blue-500/50 outline-none transition-all"
                   placeholder="name@example.com"
                 />
               </div>
@@ -207,13 +207,13 @@ export function AuthScreen({ onLogin, onCancel, customTitle, customSubtitle, def
                   )}
                 </div>
                 <div className="relative group">
-                  <Lock className="absolute left-5 top-1/2 -translate-y-1/2 w-5 h-5 text-white/20 group-focus-within:text-blue-400 transition-colors" />
+                  <Lock className="absolute left-5 top-1/2 -translate-y-1/2 w-5 h-5 text-white/50 group-focus-within:text-blue-400 transition-colors z-10 pointer-events-none" />
                   <input
                     type="password"
                     required
                     value={password}
                     onChange={e => setPassword(e.target.value)}
-                    className="w-full pl-14 pr-6 py-4.5 bg-white/5 border border-white/10 rounded-2xl text-white placeholder-white/10 focus:ring-2 focus:ring-blue-500/50 outline-none transition-all"
+                    className="auth-dark-input w-full pl-14 pr-6 py-4.5 bg-white/5 border border-white/10 rounded-2xl text-white placeholder-white/30 focus:ring-2 focus:ring-blue-500/50 outline-none transition-all"
                     placeholder="••••••••"
                   />
                 </div>
