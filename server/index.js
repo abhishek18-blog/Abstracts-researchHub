@@ -4,6 +4,8 @@ import cors from 'cors';
 import helmet from 'helmet';
 
 import { initializeDatabase } from './database.js';
+import { initializeRedis } from './utils/redisClient.js';
+import { initializeCommunityEventBus } from './utils/communityEvents.js';
 import { ALLOWED_ORIGINS, authMiddleware, createRateLimiter, csrfProtection, errorHandler, requestLogger } from './middleware/index.js';
 
 import papersRoutes from './routes/papers.js';
@@ -64,14 +66,14 @@ app.set('trust proxy', 1);
 
 // ─── Rate Limiting ───────────────────────────────────────────────
 // [SECURITY - H1]: Global limiter: 200 req / 15 min per IP across all API routes
-const globalLimiter = createRateLimiter(15 * 60 * 1000, 200, 'Too many requests, please try again later.');
+const globalLimiter = createRateLimiter(15 * 60 * 1000, 200, 'Too many requests, please try again later.', { prefix: 'rl:global:' });
 
 // [SECURITY - H1 + H2]: Stricter limiter for paper search (public, unauthenticated)
 // Prevents burning of the official Semantic Scholar API key (1 req/sec limit)
-const searchLimiter = createRateLimiter(60 * 1000, 30, 'Too many search requests, please slow down.');
+const searchLimiter = createRateLimiter(60 * 1000, 30, 'Too many search requests, please slow down.', { prefix: 'rl:search:' });
 
 // [SECURITY - H1]: Strict limiter for AI routes to prevent Groq API cost abuse
-const aiLimiter = createRateLimiter(60 * 1000, 10, 'AI rate limit reached. Please wait a moment.');
+const aiLimiter = createRateLimiter(60 * 1000, 10, 'AI rate limit reached. Please wait a moment.', { prefix: 'rl:ai:' });
 
 app.use('/api/', globalLimiter);
 app.use('/api/search', searchLimiter);
@@ -138,11 +140,17 @@ app.use(errorHandler);
 app.listen(PORT, '0.0.0.0', () => {
   console.log(`📡 Server listening on port ${PORT}`);
 
-  // Initialize Database asynchronously after server is up
+  // Initialize Database & optional Redis Pub/Sub asynchronously after server is up
   initializeDatabase().then(() => {
     console.log('✅ MongoDB connected and ready');
   }).catch(err => {
     console.error('❌ MongoDB connection failed:', err);
+  });
+
+  initializeRedis().then((connected) => {
+    if (connected) {
+      initializeCommunityEventBus();
+    }
   });
 
   console.log(`

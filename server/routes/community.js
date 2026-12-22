@@ -1,5 +1,4 @@
 import { Router } from 'express';
-import rateLimit from 'express-rate-limit';
 import {
   getAllCommunities,
   getCommunityById,
@@ -17,20 +16,18 @@ import {
   updateMemberRole,
   pollCommunityUpdates
 } from '../controllers/communityController.js';
-import { authMiddleware } from '../middleware/index.js';
+import { authMiddleware, createRateLimiter } from '../middleware/index.js';
 
 const router = Router();
 
 // [SECURITY]: Rate Limiting (Spam & DoS Prevention)
-// We use 'express-rate-limit' to restrict how many posts a single IP address can make within a specific timeframe.
-// This prevents malicious actors or bots from flooding the community chat with spam or causing a Denial of Service (DoS).
-const postRateLimiter = rateLimit({
-  windowMs: 1 * 60 * 1000, // Timeframe: 1 minute window
-  max: 5, // Maximum allowed: Limit each IP to 5 posts per minute
-  message: { success: false, error: 'Too many posts created from this IP, please try again after a minute' },
-  standardHeaders: true, // Return rate limit info in the `RateLimit-*` headers to the client
-  legacyHeaders: false, // Disable the deprecated `X-RateLimit-*` headers
-});
+// Uses shared RedisStore automatically when REDIS_URL is configured.
+const postRateLimiter = createRateLimiter(
+  1 * 60 * 1000,
+  5,
+  'Too many posts created from this IP, please try again after a minute',
+  { prefix: 'rl:community-post:' }
+);
 
 router.get('/', authMiddleware, getAllCommunities);
 router.get('/:id/updates', authMiddleware, pollCommunityUpdates);

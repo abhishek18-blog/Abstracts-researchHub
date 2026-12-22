@@ -19,10 +19,10 @@ Read these before running any command:
    - `src/app/services/encryptionService.ts` uses `crypto.subtle`, which throws `"Web Crypto API is unavailable. Use HTTPS or localhost."` over non-HTTPS origins.
 5. **Do NOT copy your local `server/.env` to the server.**  
    Your local `server/.env` has `NODE_ENV=development` (which disables production error hiding and opens CORS to all origins) and lacks `FRONTEND_URL`. Always create a fresh `server/.env` on the server with `NODE_ENV=production` and `FRONTEND_URL=https://<your-domain>`.
-6. **Do NOT expose ports `3001` (Node) or `27017` (MongoDB) publicly.**  
-   Only ports `80`, `443`, and `22` (SSH) should be reachable through `ufw`/campus firewall. Keep Node and MongoDB bound to `127.0.0.1` behind Nginx.
-7. **Do NOT run PM2 in multi-instance `cluster` mode without Redis.**  
-   `server/controllers/searchController.js` uses an in-memory `Map` (`searchCache`), and `express-rate-limit` uses in-memory stores. Clustering splits them across workers. Run single-process `fork` mode (`pm2 start index.js --name abstracts-api`).
+6. **Do NOT expose ports `3001` (Node), `27017` (MongoDB), or `6379` (Redis) publicly.**  
+   Only ports `80`, `443`, and `22` (SSH) should be reachable through `ufw`/campus firewall. Keep Node, MongoDB, and Redis bound to `127.0.0.1` behind Nginx.
+7. **Do NOT run PM2 in multi-instance `cluster` mode unless Redis (`REDIS_URL`) is running.**  
+   Without `REDIS_URL`, `searchController.js` (`searchCache`), `express-rate-limit`, and `communityEvents.js` fall back to per-process memory, so clustering splits them across workers. With Redis running and `REDIS_URL=redis://127.0.0.1:6379` set, all three sync via Redis (`rate-limit-redis`, Redis cache, and Redis Pub/Sub) and `pm2 start index.js -i max` is safe. Without Redis, stay in single-process `fork` mode (`pm2 start index.js --name abstracts-api`).
 8. **Do NOT run PM2, `cron`, or a GitHub runner under different Linux users.**  
    PM2 stores its process list per user (`~/.pm2`). Use **one dedicated non-root user** (e.g., `abstracts`) for `/var/www/abstracts`, PM2, `cron`, and CI/CD.
 9. **Do NOT attach a GitHub Self-Hosted Runner to a *public* repository with fork PR triggers.**  
@@ -161,6 +161,31 @@ Skip installing `mongod`, verify the university server has outbound access to At
 
 ---
 
+### Step 2.5: Install Local Redis (Recommended for Multi-Core Scaling & Shared Rate Limits)
+
+Binding Redis to `127.0.0.1` lets you run PM2 in multi-core cluster mode (`-i max`) with shared rate-limit counters, shared 1-hour search cache, and cross-worker real-time community updates (`Redis Pub/Sub`), without exposing port `6379` to the campus network.
+
+Run as your `sudo` user (uses Ubuntu/Debian's built-in repository — no third-party GPG repo needed):
+```bash
+sudo apt-get update
+sudo apt-get install -y redis-server
+```
+
+Confirm Redis is bound only to localhost in `/etc/redis/redis.conf`:
+```conf
+bind 127.0.0.1 -::1
+protected-mode yes
+```
+
+Enable at boot, start, and verify:
+```bash
+sudo systemctl enable --now redis-server
+redis-cli ping   # Expected output: PONG
+ss -tlnp | grep 6379   # Should show 127.0.0.1:6379 (NOT 0.0.0.0:6379)
+```
+
+---
+
 ### Step 3: Clone the Repository & Create Production `.env` Files
 
 Run as the `abstracts` user:
@@ -197,6 +222,9 @@ cd /var/www/abstracts
 
    # Database (Option A local MongoDB shown; replace with Atlas URI if using Option B)
    MONGO_URI=mongodb://abstractsAdmin:REPLACE_WITH_STRONG_PASSWORD@127.0.0.1:27017/abstracts?authSource=admin
+
+   # Local Redis (enables shared rate limits, search cache, and PM2 cluster Pub/Sub)
+   REDIS_URL=redis://127.0.0.1:6379
 
    # Security Secrets (paste outputs from openssl rand above)
    JWT_SECRET=PASTE_64_BYTE_HEX_HERE
@@ -250,10 +278,12 @@ npm run build
 grep -o "your-project-id" dist/assets/*.js | head -n 1
 grep -o "onrender.com" dist/assets/*.js || echo "OK: no Render URL in bundle"
 
-# 2. Install backend production dependencies & start Node via PM2 (fork mode)
+# 2. Install backend production dependencies & start Node via PM2
+#    Use `-i max` (cluster mode) when Redis is running & REDIS_URL is set;
+#    use fork mode (omit `-i max`) if running without Redis.
 cd /var/www/abstracts/server
 npm ci --omit=dev
-pm2 start index.js --name abstracts-api
+pm2 start index.js --name abstracts-api -i max
 pm2 save
 ```
 
@@ -269,7 +299,7 @@ pm2 status
 pm2 logs abstracts-api --lines 25 --nostream
 curl -fsS http://127.0.0.1:3001/api/health
 ```
-Confirm `restarts` is `0` and logs show `✅ MongoDB connected`.
+Confirm `restarts` is `0` and logs show `✅ MongoDB connected`, `✅ Redis connected`, and `✅ Community event bus subscribed to Redis Pub/Sub`.
 
 ---
 
@@ -515,6 +545,13 @@ sudo chmod 755 /usr/local/bin/deploy-abstracts.sh
 
 ### Step 8: Post-Deployment Verification & Maintenance
 
+To start or verify the entire stack in one command anytime (MongoDB, Redis, frontend build if missing, PM2 `abstracts-api`, Nginx, and `cloudflared` if installed):
+```bash
+sudo bash /var/www/abstracts/startup.sh
+# Optional flags:
+# sudo bash /var/www/abstracts/startup.sh --build --restart
+```
+
 Run these checks right after going live:
 
 ```bash
@@ -524,8 +561,8 @@ curl -i https://abstracts.your-university.edu/api/health
 # 2. Verify PM2 status and logs (check for real client IPs, not 127.0.0.1)
 sudo su - abstracts -c "pm2 status && pm2 logs abstracts-api --lines 30 --nostream"
 
-# 3. Verify port exposure (only 22, 80, 443 should appear externally)
-sudo ss -tulpn | grep -E ':80|:443|:3001|:27017'
+# 3. Verify port exposure (only 22, 80, 443 should appear on 0.0.0.0; 3001/6379/27017 stay on 127.0.0.1)
+sudo ss -tulpn | grep -E ':80|:443|:3001|:6379|:27017'
 ```
 
 In your browser (`https://abstracts.your-university.edu`):

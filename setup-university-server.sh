@@ -6,8 +6,9 @@
 # Implements deploy_guideliness.md + UNI_SERVER_DO_AND_DONT.md:
 #   - System packages, Node.js 20 LTS, PM2 + pm2-logrotate, Nginx, UFW
 #   - Local MongoDB 8.0 with auth + daily backup cron (or MongoDB Atlas)
+#   - Local Redis bound to 127.0.0.1 (shared rate limits, search cache, Pub/Sub)
 #   - Dedicated non-root deploy user, repo clone, secure .env templates
-#   - Frontend production build + PM2 single-process fork startup on boot
+#   - Frontend production build + PM2 cluster startup on boot (fork if --no-redis)
 #   - Nginx reverse proxy (/api/ -> 127.0.0.1:3001, SPA fallback, 10MB body)
 #   - HTTPS via Certbot or custom University IT SSL certificate
 #   - Auto-deploy script (/usr/local/bin/deploy-abstracts.sh) + optional cron poll
@@ -30,6 +31,7 @@
 #   --ssl-cert <path>        Path to .crt/.pem fullchain (if --ssl-mode custom)
 #   --ssl-key <path>         Path to .key private key (if --ssl-mode custom)
 #   --auto-deploy <mode>     cron | runner-prep | none (default: cron)
+#   --no-redis               Skip Redis install and run PM2 in single-process fork mode
 #   --skip-ufw               Skip UFW firewall changes
 #   -h, --help               Show help
 # ==============================================================================
@@ -48,6 +50,7 @@ SSL_MODE="certbot"
 SSL_CERT=""
 SSL_KEY=""
 AUTO_DEPLOY="cron"
+ENABLE_REDIS=1
 SKIP_UFW=0
 
 log()  { printf '\n\033[1;34m[setup]\033[0m %s\n' "$*"; }
@@ -74,6 +77,7 @@ while [[ $# -gt 0 ]]; do
     --ssl-cert)     SSL_CERT="${2:-}"; shift 2 ;;
     --ssl-key)      SSL_KEY="${2:-}"; shift 2 ;;
     --auto-deploy)  AUTO_DEPLOY="${2:-}"; shift 2 ;;
+    --no-redis)     ENABLE_REDIS=0; shift ;;
     --skip-ufw)     SKIP_UFW=1; shift ;;
     -h|--help)      usage ;;
     *)              err "Unknown option: $1 (use --help)" ;;
@@ -180,11 +184,17 @@ MONGO_CREDS_FILE="/root/.abstracts-mongo-admin.txt"
 if [[ "$DB_MODE" == "local" ]]; then
   log "Step 2/7: Setting up local MongoDB 8.0 with authentication and daily backups..."
   CODENAME=$(lsb_release -cs)
+  DISTRO_ID=$(. /etc/os-release && echo "${ID:-ubuntu}")
   if ! command -v mongod >/dev/null 2>&1; then
     curl -fsSL https://www.mongodb.org/static/pgp/server-8.0.asc | \
       gpg --yes -o /usr/share/keyrings/mongodb-server-8.0.gpg --dearmor
-    echo "deb [ arch=amd64,arm64 signed-by=/usr/share/keyrings/mongodb-server-8.0.gpg ] https://repo.mongodb.org/apt/ubuntu ${CODENAME}/mongodb-org/8.0 multiverse" \
-      > /etc/apt/sources.list.d/mongodb-org-8.0.list
+    if [[ "$DISTRO_ID" == "debian" ]]; then
+      echo "deb [ signed-by=/usr/share/keyrings/mongodb-server-8.0.gpg ] https://repo.mongodb.org/apt/debian ${CODENAME}/mongodb-org/8.0 main" \
+        > /etc/apt/sources.list.d/mongodb-org-8.0.list
+    else
+      echo "deb [ arch=amd64,arm64 signed-by=/usr/share/keyrings/mongodb-server-8.0.gpg ] https://repo.mongodb.org/apt/ubuntu ${CODENAME}/mongodb-org/8.0 multiverse" \
+        > /etc/apt/sources.list.d/mongodb-org-8.0.list
+    fi
     apt-get update -y
     apt-get install -y mongodb-org
   fi
@@ -257,6 +267,39 @@ else
   MONGO_URI="$ATLAS_MONGO_URI"
 fi
 
+# ── Step 2.5: Local Redis (127.0.0.1 only) ─────────────────────────────────────
+REDIS_URL_ENV=""
+if [[ "$ENABLE_REDIS" -eq 1 ]]; then
+  log "Installing local Redis bound to 127.0.0.1..."
+  if ! command -v redis-server >/dev/null 2>&1; then
+    apt-get update -y
+    apt-get install -y redis-server
+  fi
+
+  if [[ -f /etc/redis/redis.conf ]]; then
+    python3 - <<'PYEOF'
+from pathlib import Path
+import re
+
+conf_path = Path('/etc/redis/redis.conf')
+text = conf_path.read_text()
+if re.search(r'^\s*bind\s+', text, re.M):
+    text = re.sub(r'^\s*bind\s+.*$', 'bind 127.0.0.1 -::1', text, flags=re.M)
+else:
+    text += '\nbind 127.0.0.1 -::1\n'
+if re.search(r'^\s*protected-mode\s+', text, re.M):
+    text = re.sub(r'^\s*protected-mode\s+.*$', 'protected-mode yes', text, flags=re.M)
+else:
+    text += 'protected-mode yes\n'
+conf_path.write_text(text)
+PYEOF
+  fi
+
+  systemctl enable --now redis-server
+  redis-cli ping | grep -q PONG || err "Redis failed local ping check."
+  REDIS_URL_ENV="redis://127.0.0.1:6379"
+fi
+
 # ── Step 3: Clone / Update Repository & Environment Files ──────────────────────
 log "Step 3/7: Cloning/updating repository and creating production .env files..."
 if [[ ! -d "${APP_DIR}/.git" ]]; then
@@ -290,6 +333,7 @@ PORT=3001
 FRONTEND_URL=${FRONTEND_ORIGIN}
 
 MONGO_URI=${MONGO_URI}
+REDIS_URL=${REDIS_URL_ENV}
 
 JWT_SECRET=${JWT_SECRET}
 ADMIN_SECRET_KEY=${ADMIN_SECRET_KEY}
@@ -325,7 +369,11 @@ run_as_app "cd '${APP_DIR}/server' && npm ci --omit=dev"
 if run_as_app "pm2 describe abstracts-api >/dev/null 2>&1"; then
   run_as_app "cd '${APP_DIR}/server' && pm2 reload abstracts-api --update-env"
 else
-  run_as_app "cd '${APP_DIR}/server' && pm2 start index.js --name abstracts-api"
+  if [[ "$ENABLE_REDIS" -eq 1 ]]; then
+    run_as_app "cd '${APP_DIR}/server' && pm2 start index.js --name abstracts-api -i max"
+  else
+    run_as_app "cd '${APP_DIR}/server' && pm2 start index.js --name abstracts-api"
+  fi
 fi
 run_as_app "pm2 save"
 
@@ -543,5 +591,7 @@ NEXT REQUIRED STEPS:
    add "${DOMAIN}".
 3. Check logs anytime:
    sudo su - ${APP_USER} -c "pm2 logs abstracts-api --lines 50"
+4. Start/verify all services anytime using:
+   sudo bash ${APP_DIR}/startup.sh
 ====================================================================
 EOF

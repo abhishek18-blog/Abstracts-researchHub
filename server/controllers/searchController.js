@@ -29,6 +29,7 @@
 
 import { Paper, SavedPaper } from '../models/index.js';
 import { derivePaperTags, resolvePdfUrl } from '../utils/paperTags.js';
+import { getRedisClient } from '../utils/redisClient.js';
 import dotenv from 'dotenv';
 dotenv.config();
 
@@ -311,11 +312,23 @@ export async function searchExternalPapers(req, res) {
       return res.status(400).json({ success: false, error: 'Search query (q) is required' });
     }
 
-    // STEP 1: Check In-Memory Cache
+    // STEP 1: Check Redis (if enabled) or In-Memory Cache
     const userId = req.userId || 'public';
     const cacheKey = getCacheKey(q, limit, offset, year, sort, userId);
+    const redis = getRedisClient();
+    if (redis) {
+      try {
+        const redisCached = await redis.get(`search:v1:${cacheKey}`);
+        if (redisCached) {
+          console.log('⚡ Serving search from Redis cache:', cacheKey);
+          return res.json(JSON.parse(redisCached));
+        }
+      } catch (err) {
+        console.warn('⚠️ Redis search cache read failed:', err.message);
+      }
+    }
+
     const cached = searchCache.get(cacheKey);
-    
     if (cached && (Date.now() - cached.timestamp < CACHE_TTL)) {
       console.log('⚡ Serving search from cache:', cacheKey);
       return res.json(cached.data);
@@ -408,7 +421,12 @@ export async function searchExternalPapers(req, res) {
       source,
     };
 
-    // Store in cache for subsequent repeated queries
+    // Store in cache for subsequent repeated queries (Redis + local fallback)
+    if (redis) {
+      redis.set(`search:v1:${cacheKey}`, JSON.stringify(responseData), {
+        EX: Math.floor(CACHE_TTL / 1000),
+      }).catch(err => console.warn('⚠️ Redis search cache write failed:', err.message));
+    }
     searchCache.set(cacheKey, {
       timestamp: Date.now(),
       data: responseData

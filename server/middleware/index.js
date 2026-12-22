@@ -1,5 +1,7 @@
 import jwt from 'jsonwebtoken';
-import rateLimit from 'express-rate-limit';
+import { rateLimit } from 'express-rate-limit';
+import { RedisStore } from 'rate-limit-redis';
+import { isRedisEnabled, sendRedisCommand } from '../utils/redisClient.js';
 
 // [SECURITY - C2]: Fail loudly if JWT_SECRET is not set.
 // Using a fallback secret ('fallback_secret_key') would let anyone forge valid tokens.
@@ -121,15 +123,27 @@ export function csrfProtection(req, res, next) {
   next();
 }
 
-export const createRateLimiter = (windowMs, max, error, extra = {}) =>
-  rateLimit({
+export const createRateLimiter = (windowMs, max, error, extra = {}) => {
+  const { prefix = 'rl:default:', ...rest } = extra;
+  let store;
+  if (isRedisEnabled()) {
+    store = new RedisStore({
+      prefix,
+      sendCommand: (...args) => sendRedisCommand(...args),
+    });
+  }
+
+  return rateLimit({
     windowMs,
     max,
     standardHeaders: true,
     legacyHeaders: false,
+    passOnStoreError: true,
+    ...(store ? { store } : {}),
     message: { success: false, error },
-    ...extra
+    ...rest
   });
+};
 
 // Error handling middleware
 export function errorHandler(err, req, res, next) {

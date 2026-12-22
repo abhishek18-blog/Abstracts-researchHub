@@ -16,7 +16,7 @@ const authRateLimiter = createRateLimiter(
   15 * 60 * 1000,
   5,
   'Too many login attempts from this IP, please try again after 15 minutes',
-  { skipFailedRequests: false }
+  { skipFailedRequests: false, prefix: 'rl:auth:' }
 );
 // web routes
 router.post('/register', authRateLimiter, register);
