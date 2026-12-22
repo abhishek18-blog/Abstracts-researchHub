@@ -108,6 +108,10 @@ export function CommunityView({ onPaperSelect }: CommunityViewProps) {
   // ✅ NEW: shows a spinner in the feed while posts are still loading from the server.
   // Prevents the "No posts yet" message from flashing before posts actually arrive.
   const [cardLoading, setCardLoading] = useState(false);
+  const [pendingPromptCommunity, setPendingPromptCommunity] = useState<Community | null>(null);
+  const [requestError, setRequestError] = useState('');
+  const pendingPromptIdRef = useRef<string | null>(null);
+  pendingPromptIdRef.current = pendingPromptCommunity?.id || null;
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
   const fetchCommunities = useCallback(async () => {
@@ -194,6 +198,60 @@ export function CommunityView({ onPaperSelect }: CommunityViewProps) {
     return () => controller.abort();
   }, [selected?.id, currentUser]);
 
+  // Listen for live approval on pending private communities (even before entering chat)
+  const pendingIdsKey = communities
+    .filter(c => c.is_private && !c.isMember && (c.hasPendingRequest || pendingPromptCommunity?.id === c.id))
+    .map(c => c.id)
+    .sort()
+    .join(',');
+
+  useEffect(() => {
+    if (!currentUser || !pendingIdsKey) return;
+    const ids = pendingIdsKey.split(',').filter(id => id && id !== selected?.id);
+    if (ids.length === 0) return;
+
+    const controller = new AbortController();
+    const handleApprovalCheck = async (commId: string, status?: string) => {
+      if (status === 'rejected') {
+        setCommunities(prev => prev.map(c => (c.id === commId ? { ...c, hasPendingRequest: false } : c)));
+        setPendingPromptCommunity(prev => (prev?.id === commId ? { ...prev, hasPendingRequest: false } : prev));
+        setRequestError('Your request to join this community was declined.');
+        return;
+      }
+
+      try {
+        const res = await communityApi.getById(commId);
+        if (controller.signal.aborted) return;
+        if (res.data.isMember) {
+          const normalized = { ...res.data, hasPendingRequest: false, posts: sortPostsChronologically(res.data.posts) };
+          setCommunities(prev => prev.map(c => (c.id === commId ? { ...c, ...normalized } : c)));
+          if (pendingPromptIdRef.current === commId) {
+            setPendingPromptCommunity(null);
+            setSelected(normalized);
+            setCardCoverPhoto(normalized.cover_photo || '');
+            setCardLink(normalized.link || '');
+            setGuidelinesLink(normalized.guidelines_link || '');
+          }
+        }
+      } catch {
+        // Ignore transient fetch errors
+      }
+    };
+
+    for (const commId of ids) {
+      communityApi.subscribe(
+        commId,
+        {
+          onMembershipUpdated: (status) => { void handleApprovalCheck(commId, status); },
+          onMembersChanged: () => { void handleApprovalCheck(commId); },
+        },
+        controller.signal
+      );
+    }
+
+    return () => controller.abort();
+  }, [pendingIdsKey, currentUser, selected?.id]);
+
   useEffect(() => {
     userApi.getProfile().then(r => setCurrentUser(r.data)).catch(() => { });
     papersApi.getAll().then(r => setLocalPapers(r.data)).catch(() => { });
@@ -205,12 +263,16 @@ export function CommunityView({ onPaperSelect }: CommunityViewProps) {
       setCardLoading(true);
       communityApi.getById(commId).then(res => {
         const normalized = { ...res.data, posts: sortPostsChronologically(res.data.posts) };
-        setSelected(normalized);
-        setCardCoverPhoto(normalized.cover_photo || '');
-        setCardLink(normalized.link || '');
-        setGuidelinesLink(normalized.guidelines_link || '');
-        if (normalized.is_private) {
-          communityApi.getJoinRequests(normalized.id).then(r => setRequests(r.data)).catch(() => { });
+        if (normalized.is_private && !normalized.isMember) {
+          setPendingPromptCommunity(normalized);
+        } else {
+          setSelected(normalized);
+          setCardCoverPhoto(normalized.cover_photo || '');
+          setCardLink(normalized.link || '');
+          setGuidelinesLink(normalized.guidelines_link || '');
+          if (normalized.is_private) {
+            communityApi.getJoinRequests(normalized.id).then(r => setRequests(r.data)).catch(() => { });
+          }
         }
         // Clean up the URL so it doesn't stay in the address bar
         window.history.replaceState({}, '', window.location.pathname);
@@ -223,11 +285,23 @@ export function CommunityView({ onPaperSelect }: CommunityViewProps) {
   }, []);
 
   const openCommunity = async (community: Community) => {
+    if (community.is_private && !community.isMember) {
+      setRequestError('');
+      setPendingPromptCommunity(community);
+      return;
+    }
+
     setSelected(community);
     setCardLoading(true); // show spinner immediately while fresh data loads
     try {
       const res = await communityApi.getById(community.id);
       const normalized = { ...res.data, posts: sortPostsChronologically(res.data.posts) };
+      if (normalized.is_private && !normalized.isMember) {
+        setSelected(null);
+        setRequestError('');
+        setPendingPromptCommunity(normalized);
+        return;
+      }
       setSelected(normalized);
       // ✅ NEW: pre-fill the edit form with values stored in the database.
       // Previously these were only saved in local state (lost on page refresh).
@@ -246,15 +320,29 @@ export function CommunityView({ onPaperSelect }: CommunityViewProps) {
 
   const handleJoin = (communityId: string) =>
     communityActionLock.run(communityId, async () => {
+      setRequestError('');
       try {
         const res = await communityApi.join(communityId);
-        if (res.message === 'Join request sent') {
-          alert('Join request sent to community admins.');
+        if (res.message === 'Join request sent' || res.status === 'pending') {
+          setCommunities(prev => prev.map(c => c.id === communityId ? { ...c, hasPendingRequest: true } : c));
+          setPendingPromptCommunity(prev => prev?.id === communityId ? { ...prev, hasPendingRequest: true } : prev);
+          setSelected(prev => prev?.id === communityId ? { ...prev, hasPendingRequest: true } : prev);
         } else {
-          setCommunities(prev => prev.map(c => c.id === communityId ? { ...c, isMember: true, memberCount: c.memberCount + 1 } : c));
-          if (selected?.id === communityId) setSelected(prev => prev ? { ...prev, isMember: true, memberCount: prev.memberCount + 1 } : prev);
+          setCommunities(prev => prev.map(c => c.id === communityId ? { ...c, isMember: true, hasPendingRequest: false, memberCount: c.memberCount + 1 } : c));
+          setPendingPromptCommunity(null);
+          if (selected?.id === communityId) setSelected(prev => prev ? { ...prev, isMember: true, hasPendingRequest: false, memberCount: prev.memberCount + 1 } : prev);
         }
-      } catch (err: any) { alert(err.message || 'Failed to join'); }
+      } catch (err: any) {
+        const msg = err.message || 'Failed to join';
+        if (msg.toLowerCase().includes('already pending')) {
+          setCommunities(prev => prev.map(c => c.id === communityId ? { ...c, hasPendingRequest: true } : c));
+          setPendingPromptCommunity(prev => prev?.id === communityId ? { ...prev, hasPendingRequest: true } : prev);
+        } else if (pendingPromptCommunity?.id === communityId) {
+          setRequestError(msg);
+        } else {
+          alert(msg);
+        }
+      }
     });
 
   const handleLeave = (communityId: string) =>
@@ -428,6 +516,50 @@ export function CommunityView({ onPaperSelect }: CommunityViewProps) {
   }, [selected?.id, cardLoading, lastPostId]);
 
   if (selected) {
+    if (selected.is_private && !selected.isMember) {
+      return (
+        <div className="flex-1 bg-muted/10 overflow-y-auto h-full flex items-center justify-center p-6">
+          <div className="bg-card border border-border/60 rounded-[32px] p-8 max-w-md w-full text-center shadow-xl">
+            <div className="w-14 h-14 bg-primary/10 rounded-2xl flex items-center justify-center mx-auto mb-5">
+              <Lock className="w-7 h-7 text-primary" />
+            </div>
+            <h3 className="text-xl font-black text-foreground mb-2">{selected.name}</h3>
+            {selected.creator && (
+              <p className="text-xs text-muted-foreground mb-4">
+                Created by <span className="font-bold text-foreground">{selected.creator.name}</span> · {selected.creator.role || 'Student'}
+              </p>
+            )}
+            {selected.hasPendingRequest ? (
+              <p className="text-sm text-muted-foreground mb-6">
+                Your join request is pending admin approval. Chat messages will appear automatically once approved.
+              </p>
+            ) : (
+              <p className="text-sm text-muted-foreground mb-6">
+                This is a private community. Send a request to join and view messages?
+              </p>
+            )}
+            <div className="flex items-center justify-center gap-3">
+              <button
+                onClick={() => setSelected(null)}
+                className="px-5 py-2.5 rounded-full border border-border text-sm font-bold hover:bg-muted transition-colors"
+              >
+                {selected.hasPendingRequest ? 'Back' : 'No'}
+              </button>
+              {!selected.hasPendingRequest && (
+                <button
+                  disabled={communityActionLock.isLocked(selected.id)}
+                  onClick={() => handleJoin(selected.id)}
+                  className="px-6 py-2.5 bg-primary text-primary-foreground rounded-full text-sm font-bold hover:opacity-90 disabled:opacity-50"
+                >
+                  {communityActionLock.isLocked(selected.id) ? 'Sending...' : 'Yes, Send Request'}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
     const adminMember = selected.members?.find(m => m.id === selected.created_by || m.role === 'admin');
     const currentUserId = currentUser?.id || (currentUser as any)?._id;
     const isAdmin = currentUser && (
@@ -586,7 +718,17 @@ export function CommunityView({ onPaperSelect }: CommunityViewProps) {
                     </button>
                   )}
                 </div>
-                <p className="text-[13px] text-muted-foreground mb-6 line-clamp-3 leading-relaxed">{selected.description || `Collaborate with fellow researchers in ${selected.subject}.`}</p>
+                <p className="text-[13px] text-muted-foreground mb-4 line-clamp-3 leading-relaxed">{selected.description || `Collaborate with fellow researchers in ${selected.subject}.`}</p>
+                {(selected.creator || adminMember) && (
+                  <div className="flex items-center gap-2 mb-6 text-xs text-muted-foreground">
+                    <span className="truncate">
+                      Created by <span className="font-bold text-foreground">{selected.creator?.name || adminMember?.name}</span>
+                    </span>
+                    <Badge variant="secondary" className="text-[9px] px-1.5 py-0 font-bold uppercase tracking-wider shrink-0">
+                      {selected.creator?.role || adminMember?.role || 'Student'}
+                    </Badge>
+                  </div>
+                )}
 
                 {isEditingCard ? (
                   <div className="space-y-3 mb-6">
@@ -857,17 +999,36 @@ export function CommunityView({ onPaperSelect }: CommunityViewProps) {
               >
                 <div className="absolute top-0 right-0 w-32 h-32 bg-primary/10 rounded-full -translate-y-16 translate-x-16 blur-3xl group-hover:bg-primary/20 transition-colors opacity-50"></div>
 
-                <div className="flex items-start justify-between mb-5 relative z-10">
-                  <div className="w-12 h-12 bg-primary/10 rounded-2xl flex items-center justify-center border border-primary/20 group-hover:scale-105 transition-transform shadow-sm">
+                <div className="flex items-start justify-between gap-2 mb-5 relative z-10">
+                  <div className="w-12 h-12 bg-primary/10 rounded-2xl flex items-center justify-center border border-primary/20 group-hover:scale-105 transition-transform shadow-sm shrink-0">
                     <span className="text-2xl">{c.icon || '🔬'}</span>
                   </div>
-                  <Badge variant="secondary" className="font-bold border-none bg-muted/50 text-foreground px-2.5 py-1 text-xs">
-                    {c.memberCount} Members
-                  </Badge>
+                  <div className="flex items-center gap-1.5 flex-wrap justify-end">
+                    {c.is_private && (
+                      <Badge variant="secondary" className="font-bold border-none bg-amber-500/10 text-amber-600 dark:text-amber-400 px-2 py-1 text-[10px] flex items-center gap-1">
+                        <Lock className="w-3 h-3" /> Private
+                      </Badge>
+                    )}
+                    <Badge variant="secondary" className="font-bold border-none bg-muted/50 text-foreground px-2.5 py-1 text-xs">
+                      {c.memberCount} Members
+                    </Badge>
+                  </div>
                 </div>
 
                 <h3 className="text-lg font-black text-foreground mb-2 group-hover:text-primary transition-colors leading-tight line-clamp-1">{c.name}</h3>
-                <p className="text-muted-foreground mb-6 text-xs leading-relaxed line-clamp-2 font-medium flex-1">{c.description}</p>
+                <p className="text-muted-foreground mb-4 text-xs leading-relaxed line-clamp-2 font-medium flex-1">{c.description}</p>
+
+                {c.creator && (
+                  <div className="flex items-center gap-2 mb-4 text-xs text-muted-foreground relative z-10">
+                    <div className="w-5 h-5 rounded-full bg-primary/15 text-primary font-bold text-[10px] flex items-center justify-center shrink-0">
+                      {c.creator.avatar_initials || c.creator.name?.[0]?.toUpperCase() || '?'}
+                    </div>
+                    <span className="font-semibold text-foreground/90 truncate">{c.creator.name}</span>
+                    <Badge variant="secondary" className="text-[9px] px-1.5 py-0 font-bold uppercase tracking-wider shrink-0">
+                      {c.creator.role || 'Student'}
+                    </Badge>
+                  </div>
+                )}
 
                 <div className="flex items-center justify-between mt-auto pt-4 border-t border-border/40">
                   <div className="flex items-center gap-1.5 text-[10px] font-black text-muted-foreground uppercase tracking-widest truncate max-w-[60%]">
@@ -878,10 +1039,22 @@ export function CommunityView({ onPaperSelect }: CommunityViewProps) {
                     <span className="text-[10px] font-black text-emerald-500 uppercase tracking-widest flex items-center gap-1.5 shrink-0">
                       Joined
                     </span>
+                  ) : c.is_private && c.hasPendingRequest ? (
+                    <span className="text-[10px] font-black text-amber-500 uppercase tracking-widest shrink-0">
+                      Requested
+                    </span>
                   ) : (
                     <button
                       disabled={communityActionLock.isLocked(c.id)}
-                      onClick={(e) => { e.stopPropagation(); handleJoin(c.id); }}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (c.is_private) {
+                          setRequestError('');
+                          setPendingPromptCommunity(c);
+                        } else {
+                          handleJoin(c.id);
+                        }
+                      }}
                       className="text-[10px] font-black text-primary uppercase tracking-widest hover:underline underline-offset-4 shrink-0 disabled:opacity-50"
                     >
                       {c.is_private ? 'Req. Join' : 'Join'}
@@ -893,6 +1066,91 @@ export function CommunityView({ onPaperSelect }: CommunityViewProps) {
           </div>
         )}
       </div>
+
+      {/* Private Community Join Confirmation Modal */}
+      {pendingPromptCommunity && (
+        <div
+          className="fixed inset-0 bg-background/80 backdrop-blur-md z-50 flex items-center justify-center p-4 animate-in fade-in duration-200"
+          onClick={() => setPendingPromptCommunity(null)}
+        >
+          <div
+            className="bg-card border border-border w-full max-w-md rounded-[32px] p-8 shadow-2xl animate-in zoom-in-95 duration-200"
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between mb-5">
+              <div className="flex items-center gap-3">
+                <div className="w-11 h-11 rounded-2xl bg-primary/10 flex items-center justify-center text-xl">
+                  {pendingPromptCommunity.icon || '🔬'}
+                </div>
+                <div>
+                  <h3 className="text-lg font-black text-foreground leading-tight">{pendingPromptCommunity.name}</h3>
+                  <span className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-600 dark:text-amber-400">
+                    <Lock className="w-3 h-3" /> Private Community
+                  </span>
+                </div>
+              </div>
+              <button
+                onClick={() => setPendingPromptCommunity(null)}
+                className="p-2 hover:bg-muted rounded-xl transition-colors"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {pendingPromptCommunity.creator && (
+              <div className="flex items-center gap-2 mb-4 px-3 py-2 bg-muted/40 rounded-xl text-xs text-muted-foreground">
+                <span>Created by</span>
+                <span className="font-bold text-foreground">{pendingPromptCommunity.creator.name}</span>
+                <Badge variant="secondary" className="text-[9px] px-1.5 py-0 font-bold uppercase tracking-wider">
+                  {pendingPromptCommunity.creator.role || 'Student'}
+                </Badge>
+              </div>
+            )}
+
+            {requestError && (
+              <p className="text-xs font-medium text-red-500 mb-4">{requestError}</p>
+            )}
+
+            {pendingPromptCommunity.hasPendingRequest ? (
+              <>
+                <p className="text-sm text-muted-foreground mb-6 leading-relaxed">
+                  Join request sent. Waiting for admin approval — once approved, you will enter the community chat automatically.
+                </p>
+                <div className="flex justify-end">
+                  <button
+                    onClick={() => setPendingPromptCommunity(null)}
+                    className="px-6 py-2.5 bg-muted text-foreground rounded-full text-sm font-bold hover:opacity-90"
+                  >
+                    Close
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <p className="text-sm text-foreground font-medium mb-6 leading-relaxed">
+                  Send request to community?
+                </p>
+                <div className="flex items-center justify-end gap-3">
+                  <button
+                    onClick={() => setPendingPromptCommunity(null)}
+                    className="px-5 py-2.5 rounded-full border border-border text-sm font-bold hover:bg-muted transition-colors"
+                  >
+                    No
+                  </button>
+                  <button
+                    disabled={communityActionLock.isLocked(pendingPromptCommunity.id)}
+                    onClick={() => handleJoin(pendingPromptCommunity.id)}
+                    className="px-6 py-2.5 bg-primary text-primary-foreground rounded-full text-sm font-bold hover:opacity-90 disabled:opacity-50 flex items-center gap-2"
+                  >
+                    {communityActionLock.isLocked(pendingPromptCommunity.id) && <Loader2 className="w-4 h-4 animate-spin" />}
+                    Yes
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Create Modal */}
       {showCreate && (

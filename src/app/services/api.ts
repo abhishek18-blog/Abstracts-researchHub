@@ -284,9 +284,11 @@ export interface Community {
   subject: string;
   icon: string;
   created_by: string;
+  creator?: { id: string; name: string; role: string; avatar_initials?: string; avatar_url?: string } | null;
   memberCount: number;
   postCount: number;
   isMember: boolean;
+  hasPendingRequest?: boolean;
   is_private: boolean;
   allow_invites: boolean;
   // ✅ NEW: these fields are now saved to the database. Previously they were only in local state (lost on refresh).
