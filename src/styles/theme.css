@@ -288,3 +288,19 @@
     background-position: 0% 50%;
   }
 }
+
+/* Keep dark auth inputs readable and icons visible when browser autofill triggers */
+.auth-dark-input {
+  color-scheme: dark;
+}
+
+.auth-dark-input:-webkit-autofill,
+.auth-dark-input:-webkit-autofill:hover,
+.auth-dark-input:-webkit-autofill:focus,
+.auth-dark-input:-webkit-autofill:active {
+  -webkit-text-fill-color: #ffffff;
+  caret-color: #ffffff;
+  -webkit-box-shadow: 0 0 0 1000px #172033 inset;
+  box-shadow: 0 0 0 1000px #172033 inset;
+  transition: background-color 5000s ease-in-out 0s;
+}
