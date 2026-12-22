@@ -188,13 +188,15 @@ ss -tlnp | grep 6379   # Should show 127.0.0.1:6379 (NOT 0.0.0.0:6379)
 
 ### Step 3: Clone the Repository & Create Production `.env` Files
 
-Run as the `abstracts` user:
+> **If you ran `setup-university-server.sh`:** Both `.env.production` and `server/.env` are already created at `/var/www/abstracts/` with `chmod 600`, `MONGO_URI`, `REDIS_URL`, `JWT_SECRET`, and `ADMIN_SECRET_KEY` pre-generated. Simply edit them (`sudo -u abstracts nano /var/www/abstracts/.env.production` and `sudo -u abstracts nano /var/www/abstracts/server/.env`), fill in your Firebase/AI/SMTP keys, then run `sudo bash /var/www/abstracts/startup.sh --build --restart`.
+
+If setting up manually, run as the `abstracts` user:
 ```bash
 git clone https://github.com/abhishek18-blog/Abstracts-researchHub.git /var/www/abstracts
 cd /var/www/abstracts
 ```
 
-1. **Create `/var/www/abstracts/.env.production`** (used at build time by Vite — **do NOT put `GROQ_API_KEY` here**):
+1. **Create `/var/www/abstracts/.env.production`** (public frontend build-time values ONLY — **never** put `GROQ_API_KEY` or backend secrets here, and note Vite ignores `src/.env`):
    ```bash
    cat > /var/www/abstracts/.env.production <<'EOF'
    VITE_API_URL=https://abstracts.your-university.edu
@@ -206,6 +208,7 @@ cd /var/www/abstracts
    VITE_FIREBASE_APP_ID=1:your_sender_id:web:your_app_id
    EOF
    ```
+   *(After any edit to `.env.production`, rebuild `dist/` with `npm run build`.)*
 
 2. **Generate strong secrets** for the backend:
    ```bash
@@ -213,7 +216,7 @@ cd /var/www/abstracts
    openssl rand -hex 32   # Use output for ADMIN_SECRET_KEY
    ```
 
-3. **Create `/var/www/abstracts/server/.env`**:
+3. **Create `/var/www/abstracts/server/.env`** (all private backend secrets go here; after edits, run `pm2 reload abstracts-api --update-env`):
    ```bash
    cat > /var/www/abstracts/server/.env <<'EOF'
    NODE_ENV=production
@@ -413,7 +416,7 @@ sudo nginx -t && sudo systemctl reload nginx
   sudo nginx -t && sudo systemctl reload nginx
   ```
 
-> **Note on University Upstream Proxies:** If your campus network already puts a university load balancer / reverse proxy *in front* of your Nginx server, change `app.set('trust proxy', 1)` in `server/index.js` to `2` (or configure Nginx `set_real_ip_from`).
+> **Note on University Upstream Proxies / Cloudflare:** If your campus network puts a load balancer/reverse proxy—or a **Named Cloudflare Tunnel** (`$0` free tier, useful as a `systemd` service when campus IT blocks inbound ports `80`/`443`)—in front of Nginx, change `app.set('trust proxy', 1)` in `server/index.js` to `2` (or configure Nginx `set_real_ip_from`).
 
 ---
 
@@ -543,13 +546,32 @@ sudo chmod 755 /usr/local/bin/deploy-abstracts.sh
 
 ---
 
-### Step 8: Post-Deployment Verification & Maintenance
+### Step 8: Post-Deployment Verification, Data Storage & Maintenance
 
+#### Where Production Data & Files Are Saved
+- **Live MongoDB data:** `/var/lib/mongodb` (local MongoDB) or your MongoDB Atlas cluster.
+- **Automated DB backups:** `/var/backups/abstracts/YYYY-MM-DD` (daily 2:30 AM `mongodump`, 14-day retention — periodically `rsync`/`scp` off-server so a disk failure doesn't lose data).
+- **Redis cache & rate-limit state:** `/var/lib/redis` (`127.0.0.1:6379`).
+- **App code, `dist/` & secrets:** `/var/www/abstracts`, `/var/www/abstracts/.env.production`, `/var/www/abstracts/server/.env` (`chmod 600`).
+- **PM2 state & rotated logs:** `/home/abstracts/.pm2` (`pm2-logrotate`: 20 MB max, 14 files).
+
+#### Inspect Saved MongoDB Data
+```bash
+# All collection counts (note `paper` is singular)
+mongosh "mongodb://abstractsAdmin:YOUR_PASSWORD@127.0.0.1:27017/abstracts?authSource=admin" --quiet --eval "db.getCollectionNames().forEach(c => print(c + ':', db.getCollection(c).countDocuments()))"
+
+# Interactive shell
+mongosh "mongodb://abstractsAdmin:YOUR_PASSWORD@127.0.0.1:27017/abstracts?authSource=admin"
+```
+
+#### One-Command Start / Restart
 To start or verify the entire stack in one command anytime (MongoDB, Redis, frontend build if missing, PM2 `abstracts-api`, Nginx, and `cloudflared` if installed):
 ```bash
 sudo bash /var/www/abstracts/startup.sh
 # Optional flags:
 # sudo bash /var/www/abstracts/startup.sh --build --restart
+# Local PC test mode (leaves server/.env Atlas URI & /etc/nginx untouched):
+# bash startup.sh --local --build --restart
 ```
 
 Run these checks right after going live:

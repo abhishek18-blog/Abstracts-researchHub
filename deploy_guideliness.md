@@ -58,15 +58,12 @@ This guide explains the full architecture of **Abstracts: Research Hub**, everyt
 
 ### Critical Repo-Specific Gotchas on Bare Metal
 
-1. **`VITE_API_URL` defaults to Render in production (`src/app/services/api.ts`):**
-   Line 8 of `src/app/services/api.ts` currently does:
-   ```ts
-   const VITE_API_URL = import.meta.env.VITE_API_URL || (import.meta.env.PROD ? 'https://abstracts-researchhub.onrender.com' : '');
-   ```
-   If you run `npm run build` without setting `VITE_API_URL`, your university frontend will still send API requests to Render.
-   - **Fix:** Set `VITE_API_URL=https://your-university-domain` in `.env.production` before building (or update `api.ts` so the `PROD` fallback is `''` if Nginx serves both frontend and `/api` on the same domain).
+1. **`VITE_API_URL` & `.env.production` (`src/app/services/api.ts`):**
+   `src/app/services/api.ts` uses `import.meta.env.VITE_API_URL ?? (import.meta.env.PROD ? 'https://abstracts-researchhub.onrender.com' : '')`.
+   - **Fix:** Create `/var/www/abstracts/.env.production` at the **project root** (Vite ignores `src/.env`) and set `VITE_API_URL=https://your-university-domain` or empty `VITE_API_URL=` (so Nginx serves both frontend and `/api` on the same domain).
+   - **Security:** Put **only** `VITE_API_URL` and the 6 public `VITE_FIREBASE_*` keys in `.env.production` — **never** put `GROQ_API_KEY` or other backend secrets there (Vite compiles all `VITE_*` variables into public client JS).
 2. **`FRONTEND_URL` is mandatory for CORS and CSRF (`server/middleware/index.js`):**
-   `ALLOWED_ORIGINS` only permits `localhost`, the old Vercel/Render URLs, and `process.env.FRONTEND_URL`. If `FRONTEND_URL` is missing or has the wrong domain/protocol, every `POST`/`PUT`/`DELETE` request will fail with `403 CSRF validation failed` or CORS errors.
+   `ALLOWED_ORIGINS` only permits `localhost` dev ports, the old Vercel/Render URLs, and `process.env.FRONTEND_URL` (supports comma-separated origins). If `FRONTEND_URL` is missing or has the wrong domain/protocol, every `POST`/`PUT`/`DELETE` request fails with `403`.
 3. **HTTPS is mandatory in production (for TWO reasons):**
    - `server/controllers/authController.js` sets `secure: true` and `sameSite: 'none'` on the `HttpOnly` auth cookie whenever `NODE_ENV=production`. Browsers refuse `secure` cookies over plain `http://`.
    - `src/app/services/encryptionService.ts` uses `crypto.subtle` (Web Crypto API), which browsers disable on non-HTTPS origins (except `localhost`). Without HTTPS, Community E2EE throws `"Web Crypto API is unavailable. Use HTTPS or localhost."`
@@ -75,12 +72,19 @@ This guide explains the full architecture of **Abstracts: Research Hub**, everyt
 5. **Firebase Authorized Domains:**
    Add your university domain (e.g., `abstracts.cs.university.edu`) in **Firebase Console → Authentication → Settings → Authorized domains**, or Google sign-in will be blocked.
 6. **University Firewall (Inbound & Outbound):**
-   - **Inbound:** Only ports `80` and `443` (and `22` for admin SSH) should be exposed. Keep `3001` (Node) and `27017` (MongoDB) bound to `127.0.0.1`.
+   - **Inbound:** Only ports `80` and `443` (and `22` for admin SSH) should be exposed. Keep `3001` (Node), `6379` (Redis), and `27017` (MongoDB) bound to `127.0.0.1`.
    - **Outbound:** The server must be allowed outbound HTTPS (`443`) to Groq (`api.groq.com`), Gemini (`generativelanguage.googleapis.com`), Semantic Scholar (`api.semanticscholar.org`), OpenAlex (`api.openalex.org`), Firebase/Google APIs, and outbound SMTP (`587`/`465`) if email notifications are used.
+   - **No public ports 80/443 available?** Use a free (**\$0**) **Named Cloudflare Tunnel** (`cloudflared service install <TOKEN>`) routing your domain to `http://127.0.0.1:80`, and set `app.set('trust proxy', 2)` in `server/index.js`.
 
 ---
 
 ## 3. Initial Bare-Metal University Server Setup (Ubuntu/Debian)
+
+> **Quick Automated Install:** Instead of running all steps manually, you can run:
+> ```bash
+> sudo bash setup-university-server.sh --domain abstracts.your-university.edu --email admin@your-university.edu --branch bare-metal-server
+> ```
+> Then fill in your API/Firebase/SMTP keys in `/var/www/abstracts/.env.production` and `/var/www/abstracts/server/.env`, and start/verify anytime with `sudo bash /var/www/abstracts/startup.sh --build --restart`.
 
 Run these steps once on the university server.
 
@@ -152,6 +156,14 @@ sudo mkdir -p /var/backups/abstracts
 #### Option 2B: Keep MongoDB Atlas
 If your university server has outbound internet access on `27017` (and SRV DNS), you can skip installing MongoDB locally and simply put your `mongodb+srv://...` connection string in `MONGO_URI` (whitelist your university server's public IP in Atlas Network Access).
 
+#### Redis (Recommended for Multi-Core PM2 Cluster Mode)
+```bash
+sudo apt-get update && sudo apt-get install -y redis-server
+sudo systemctl enable --now redis-server
+redis-cli ping   # Expected: PONG
+```
+Confirm `/etc/redis/redis.conf` has `bind 127.0.0.1 -::1` and `protected-mode yes`. With `REDIS_URL=redis://127.0.0.1:6379` set in `server/.env`, rate limits, the 1-hour search cache, and real-time community updates share state across all PM2 cluster workers.
+
 ### Step 3: Clone Repo & Create Environment Files
 Create a dedicated directory (do **not** run production as root):
 ```bash
@@ -160,7 +172,7 @@ sudo chown -R $USER:$USER /var/www/abstracts
 git clone https://github.com/abhishek18-blog/Abstracts-researchHub.git /var/www/abstracts
 ```
 
-1. **Frontend build environment file (`/var/www/abstracts/.env.production`):**
+1. **Frontend build environment file (`/var/www/abstracts/.env.production` — public Vite values ONLY, never `GROQ_API_KEY`):**
    ```env
    VITE_API_URL=https://abstracts.your-university.edu
    VITE_FIREBASE_API_KEY=your_firebase_web_api_key
@@ -170,8 +182,9 @@ git clone https://github.com/abhishek18-blog/Abstracts-researchHub.git /var/www/
    VITE_FIREBASE_MESSAGING_SENDER_ID=your_sender_id
    VITE_FIREBASE_APP_ID=your_app_id
    ```
+   *(After editing `.env.production`, always rebuild the frontend: `npm run build`.)*
 
-2. **Backend runtime environment file (`/var/www/abstracts/server/.env`):**
+2. **Backend runtime environment file (`/var/www/abstracts/server/.env` — all private secrets):**
    ```env
    NODE_ENV=production
    PORT=3001
@@ -179,6 +192,9 @@ git clone https://github.com/abhishek18-blog/Abstracts-researchHub.git /var/www/
 
    # Database (local authenticated MongoDB or Atlas URI)
    MONGO_URI=mongodb://abstractsAdmin:CHANGE_THIS_STRONG_PASSWORD@127.0.0.1:27017/abstracts?authSource=admin
+
+   # Local Redis (optional; enables PM2 cluster mode -i max)
+   REDIS_URL=redis://127.0.0.1:6379
 
    # Security Secrets (generate JWT_SECRET via: openssl rand -hex 64)
    JWT_SECRET=replace_with_64_byte_random_hex
@@ -203,10 +219,17 @@ git clone https://github.com/abhishek18-blog/Abstracts-researchHub.git /var/www/
    SMTP_PASS=your_smtp_app_password
    EMAIL_FROM="Abstracts ResearchHub <no-reply@your-university.edu>"
    ```
-   Lock down permissions so other users on the shared server cannot read secrets:
+   Lock down permissions so other users on the shared server cannot read secrets (and reload PM2 after backend `.env` edits):
    ```bash
    chmod 600 /var/www/abstracts/.env.production /var/www/abstracts/server/.env
    ```
+
+### Where Production Data, Secrets & Backups Are Saved
+- **Live MongoDB data:** `/var/lib/mongodb` (local MongoDB) or your MongoDB Atlas cluster.
+- **Automated DB backups:** `/var/backups/abstracts/YYYY-MM-DD` (daily 2:30 AM `mongodump`, 14-day retention — periodically `rsync`/`scp` off-server for hardware failure protection).
+- **Redis cache/rate-limit state:** `/var/lib/redis` (`127.0.0.1:6379`).
+- **App code, `dist/` & secrets:** `/var/www/abstracts`, `/var/www/abstracts/.env.production`, `/var/www/abstracts/server/.env` (`chmod 600`).
+- **PM2 state & rotated logs:** `/home/abstracts/.pm2` (`pm2-logrotate`: 20 MB max, 14 files).
 
 ### Step 4: Build Frontend & Start Backend with PM2
 ```bash
@@ -453,10 +476,14 @@ Make sure `/var/log/abstracts-autodeploy.log` is writable by your user (`sudo to
 
 ### Useful Maintenance Commands
 ```bash
+sudo bash /var/www/abstracts/startup.sh --build --restart  # Start/rebuild/verify entire stack
 pm2 status                          # Check Node API uptime/memory
 pm2 logs abstracts-api --lines 100  # Tail backend logs
 sudo nginx -t && sudo systemctl reload nginx
 sudo certbot renew --dry-run        # Test SSL renewal
+
+# Inspect local MongoDB collections & counts (note `paper` is singular)
+mongosh "mongodb://abstractsAdmin:PASSWORD@127.0.0.1:27017/abstracts?authSource=admin" --quiet --eval "db.getCollectionNames().forEach(c => print(c + ':', db.getCollection(c).countDocuments()))"
 ```
 
 ### Quick Manual Rollback
