@@ -26,24 +26,39 @@ export const getAllCommunities = async (req, res) => {
     }
 
     const communities = await Community.find(query).lean();
-    
+    const creatorIds = [...new Set(communities.map(c => c.created_by).filter(Boolean))];
+    const creators = creatorIds.length > 0
+      ? await User.find({ _id: { $in: creatorIds } }).select('name role avatar_initials avatar_url').lean()
+      : [];
+    const creatorMap = new Map(
+      creators.map(u => [
+        String(u._id),
+        { id: u._id, name: u.name, role: u.role, avatar_initials: u.avatar_initials, avatar_url: u.avatar_url },
+      ])
+    );
+
     // ⚡ PERFORMANCE FIX: Before, we were fetching member count, post count, and membership status
     // one by one (sequentially), which meant waiting for each query to finish before starting the next.
     // Now, we fire ALL queries at the same time using Promise.all — like opening 3 browser tabs at once.
     // This makes the community list load significantly faster.
     const result = await Promise.all(communities.map(async (community) => {
-      const [membersCount, postsCount, isMember] = await Promise.all([
+      const [membersCount, postsCount, isMember, pendingReq] = await Promise.all([
         CommunityMember.countDocuments({ community_id: community._id }),
         CommunityPost.countDocuments({ community_id: community._id }),
-        CommunityMember.findOne({ community_id: community._id, user_id: req.userId }).lean()
+        req.userId ? CommunityMember.findOne({ community_id: community._id, user_id: req.userId }).lean() : Promise.resolve(null),
+        req.userId && community.is_private
+          ? JoinRequest.findOne({ community_id: community._id, user_id: req.userId, status: 'pending' }).lean()
+          : Promise.resolve(null)
       ]);
 
       return {
         ...community,
         id: community._id,
+        creator: creatorMap.get(String(community.created_by)) || null,
         memberCount: membersCount,
         postCount: postsCount,
-        isMember: !!isMember  // converts MongoDB object to true/false
+        isMember: !!isMember,  // converts MongoDB object to true/false
+        hasPendingRequest: !isMember && !!pendingReq,
       };
     }));
 
@@ -70,14 +85,22 @@ export const getCommunityById = async (req, res) => {
     // ⚡ PERFORMANCE FIX: Instead of fetching membership status, member list, and posts one after another,
     // we now fire all 3 database queries at the exact same time using Promise.all.
     // This is the main reason the community card now loads much faster.
-    const [isMemberDoc, membersRaw, postsRaw] = await Promise.all([
-      CommunityMember.findOne({ community_id: community._id, user_id: req.userId }).lean(),  // is the current user a member?
+    const [isMemberDoc, membersRaw, postsRaw, creatorDoc, pendingReqDoc] = await Promise.all([
+      req.userId ? CommunityMember.findOne({ community_id: community._id, user_id: req.userId }).lean() : Promise.resolve(null),
       CommunityMember.find({ community_id: community._id }).populate('user_id').lean(),        // fetch the full members list
       CommunityPost.find({ community_id: community._id })                                      // fetch all posts in this community
         .populate('user_id')     // also get the author's profile info
         .populate('paper_ids')   // also get the full paper details for each attachment
-        .sort({ created_at: 1 })  // oldest first, newest at the bottom (chat order)
+        .sort({ created_at: 1 }), // oldest first, newest at the bottom (chat order)
+      User.findById(community.created_by).select('name role avatar_initials avatar_url').lean(),
+      req.userId && community.is_private
+        ? JoinRequest.findOne({ community_id: community._id, user_id: req.userId, status: 'pending' }).lean()
+        : Promise.resolve(null),
     ]);
+
+    const creator = creatorDoc
+      ? { id: creatorDoc._id, name: creatorDoc.name, role: creatorDoc.role, avatar_initials: creatorDoc.avatar_initials, avatar_url: creatorDoc.avatar_url }
+      : null;
 
     const membersCount = membersRaw.length;
     const isMember = !!isMemberDoc; // converts to simple true/false
@@ -89,9 +112,11 @@ export const getCommunityById = async (req, res) => {
         data: {
           ...community,
           id: community._id,
+          creator,
           memberCount: membersCount,
           postCount: postsRaw.length,
           isMember: false,
+          hasPendingRequest: false,
           members: [], // Hidden for guests
           posts: [],   // Messages strictly hidden for guests
         },
@@ -104,12 +129,15 @@ export const getCommunityById = async (req, res) => {
     if (community.is_private && !isMember) {
       return res.json({
         success: true,
+        seq: getLatestCommunitySeq(),
         data: {
           ...community,
           id: community._id,
+          creator,
           memberCount: membersCount,
           postCount: postsRaw.length,
           isMember,
+          hasPendingRequest: !!pendingReqDoc,
           members: [], // Hidden
           posts: [],   // Hidden
         },
@@ -137,9 +165,11 @@ export const getCommunityById = async (req, res) => {
       data: {
         ...community,
         id: community._id,
+        creator,
         memberCount: membersCount,
         postCount: enrichedPosts.length,
         isMember,
+        hasPendingRequest: false,
         members: memberDetails,
         posts: enrichedPosts,
       },
@@ -191,10 +221,20 @@ export const createCommunity = async (req, res) => {
     });
     
     await initialMember.save();
+    const creatorDoc = await User.findById(req.userId).select('name role avatar_initials avatar_url').lean();
 
     res.status(201).json({
       success: true,
-      data: { ...community.toJSON(), memberCount: 1, postCount: 0, isMember: true },
+      data: {
+        ...community.toJSON(),
+        creator: creatorDoc
+          ? { id: creatorDoc._id, name: creatorDoc.name, role: creatorDoc.role, avatar_initials: creatorDoc.avatar_initials, avatar_url: creatorDoc.avatar_url }
+          : null,
+        memberCount: 1,
+        postCount: 0,
+        isMember: true,
+        hasPendingRequest: false,
+      },
     });
   } catch (error) {
     console.error('Error creating community:', error);
