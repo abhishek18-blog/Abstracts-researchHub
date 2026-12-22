@@ -24,8 +24,8 @@ router.post('/login', authRateLimiter, login);
 router.post('/logout', logout);
 router.post('/google', authRateLimiter, googleLogin);
 
-// mobile routes
-router.post('/google-mobile', googleMobileLogin);
+// mobile routes (disabled until ID token verification and rate limiting are added)
+// router.post('/google-mobile', googleMobileLogin);
 
 
 router.post('/forgot-password', authRateLimiter, forgotPassword);

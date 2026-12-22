@@ -1,6 +1,7 @@
 import { Community, CommunityMember, CommunityPost, User, Paper, JoinRequest } from '../models/index.js';
 import { sendEmail } from '../utils/email.js';
 import xss from 'xss';
+import { addCommunityWaiter, emitCommunityEvent, getCommunityEventsSince, getLatestCommunitySeq, updateSubscriberMembership } from '../utils/communityEvents.js';
 
 // [SECURITY - N-C2]: Escape regex metacharacters to prevent ReDoS attacks
 function escapeRegex(str) {
@@ -75,7 +76,7 @@ export const getCommunityById = async (req, res) => {
       CommunityPost.find({ community_id: community._id })                                      // fetch all posts in this community
         .populate('user_id')     // also get the author's profile info
         .populate('paper_ids')   // also get the full paper details for each attachment
-        .sort({ created_at: -1 }) // newest posts first
+        .sort({ created_at: 1 })  // oldest first, newest at the bottom (chat order)
     ]);
 
     const membersCount = membersRaw.length;
@@ -132,6 +133,7 @@ export const getCommunityById = async (req, res) => {
 
     res.json({
       success: true,
+      seq: getLatestCommunitySeq(),
       data: {
         ...community,
         id: community._id,
@@ -234,6 +236,16 @@ export const updateCommunity = async (req, res) => {
     if (guidelines_link !== undefined) community.guidelines_link = guidelines_link;
 
     await community.save(); // persist changes to MongoDB
+    emitCommunityEvent(
+      community._id,
+      'community_updated',
+      {
+        cover_photo: community.cover_photo,
+        link: community.link,
+        guidelines_link: community.guidelines_link,
+      },
+      { requireMembership: community.is_private }
+    );
     res.json({ success: true, data: community });
   } catch (error) {
     console.error('Error updating community:', error);
@@ -270,6 +282,7 @@ export const joinCommunity = async (req, res) => {
         user_id: req.userId
       });
       await request.save();
+      emitCommunityEvent(targetCommunityId, 'join_request', { communityId: targetCommunityId }, { adminOnly: true });
 
       // [FEATURE]: Email Notification on Join Request
       // Fire-and-forget email notification to admins so they don't have to constantly check the UI.
@@ -295,11 +308,13 @@ export const joinCommunity = async (req, res) => {
     }
 
     const newMember = new CommunityMember({
-      community_id: req.params.id,
+      community_id: targetCommunityId,
       user_id: req.userId,
       role: 'member'
     });
     await newMember.save();
+    updateSubscriberMembership(targetCommunityId, req.userId, { isMember: true });
+    emitCommunityEvent(targetCommunityId, 'members_changed', { communityId: targetCommunityId });
 
     res.json({ success: true, message: 'Joined community' });
   } catch (error) {
@@ -350,7 +365,21 @@ export const handleJoinRequest = async (req, res) => {
         role: 'member'
       });
       await newMember.save();
+      updateSubscriberMembership(request.community_id, request.user_id._id, { isMember: true });
+      emitCommunityEvent(request.community_id, 'members_changed', { communityId: request.community_id });
     }
+    emitCommunityEvent(
+      request.community_id,
+      'membership_updated',
+      { communityId: request.community_id, status },
+      { targetUserId: request.user_id._id }
+    );
+    emitCommunityEvent(
+      request.community_id,
+      'join_request',
+      { communityId: request.community_id },
+      { adminOnly: true }
+    );
 
     // [FEATURE]: Email Notification on Request Approval/Denial
     // Send an email to the user letting them know the status of their request.
@@ -396,6 +425,8 @@ export const leaveCommunity = async (req, res) => {
     }
 
     await CommunityMember.deleteOne({ _id: memberRecord._id });
+    updateSubscriberMembership(req.params.id, req.userId, { isMember: false, isAdmin: false });
+    emitCommunityEvent(req.params.id, 'members_changed', { communityId: req.params.id });
 
     res.json({ success: true, message: 'Left community' });
   } catch (error) {
@@ -447,14 +478,22 @@ export const createPost = async (req, res) => {
 
     const author = await User.findById(req.userId);
     const papers = paper_ids && paper_ids.length > 0 ? await Paper.find({ _id: { $in: paper_ids } }) : [];
+    const postPayload = {
+      ...post.toJSON(),
+      author: author ? { name: author.name, avatar_initials: author.avatar_initials, avatar_url: author.avatar_url, role: author.role } : null,
+      papers: papers.map(paper => paper ? { id: paper._id, title: paper.title, authors: paper.authors, year: paper.year, citations: paper.citations } : null).filter(Boolean),
+    };
+
+    emitCommunityEvent(
+      targetCommunityId,
+      'post_created',
+      { post: postPayload },
+      { requireMembership: community.is_private }
+    );
 
     res.status(201).json({
       success: true,
-      data: {
-        ...post.toJSON(),
-        author: author ? { name: author.name, avatar_initials: author.avatar_initials, avatar_url: author.avatar_url, role: author.role } : null,
-        papers: papers.map(paper => paper ? { id: paper._id, title: paper.title, authors: paper.authors, year: paper.year, citations: paper.citations } : null).filter(Boolean),
-      },
+      data: postPayload,
     });
   } catch (error) {
     console.error('Error creating post:', error);
@@ -475,7 +514,14 @@ export const deletePost = async (req, res) => {
       return res.status(403).json({ success: false, error: 'You can only delete your own posts' });
     }
 
+    const community = await Community.findById(post.community_id).select('is_private').lean();
     await CommunityPost.deleteOne({ _id: post._id });
+    emitCommunityEvent(
+      post.community_id,
+      'post_deleted',
+      { postId: String(post._id) },
+      { requireMembership: community?.is_private ?? false }
+    );
     res.json({ success: true, message: 'Post deleted' });
   } catch (error) {
     console.error('Error deleting post:', error);
@@ -536,6 +582,14 @@ export const addMember = async (req, res) => {
       role: 'member'
     });
     await newMember.save();
+    updateSubscriberMembership(req.params.id, userToAdd._id, { isMember: true });
+    emitCommunityEvent(req.params.id, 'members_changed', { communityId: req.params.id });
+    emitCommunityEvent(
+      req.params.id,
+      'membership_updated',
+      { communityId: req.params.id, status: 'accepted' },
+      { targetUserId: userToAdd._id }
+    );
 
     if (community.is_private) {
       // ─────────────────────────────────────────────────────────
@@ -580,6 +634,14 @@ export const removeMember = async (req, res) => {
     const userToRemove = await User.findById(req.params.userId);
 
     await CommunityMember.deleteOne({ _id: memberToRemove._id });
+    updateSubscriberMembership(req.params.id, req.params.userId, { isMember: false, isAdmin: false });
+    emitCommunityEvent(req.params.id, 'members_changed', { communityId: req.params.id });
+    emitCommunityEvent(
+      req.params.id,
+      'membership_updated',
+      { communityId: req.params.id, status: 'removed' },
+      { targetUserId: req.params.userId }
+    );
 
     if (community.is_private && userToRemove) {
       // BEFORE (slow): await sendEmail(...) — admin waited for email before getting response
@@ -614,11 +676,81 @@ export const updateMemberRole = async (req, res) => {
     
     memberToUpdate.role = role;
     await memberToUpdate.save();
+    updateSubscriberMembership(req.params.id, req.params.userId, { isAdmin: role === 'admin' });
+    emitCommunityEvent(req.params.id, 'members_changed', { communityId: req.params.id });
     
     res.json({ success: true, message: 'Member role updated' });
   } catch (error) {
     console.error('Error updating member role:', error);
     res.status(500).json({ success: false, error: 'Failed to update member role' });
+  }
+};
+
+export const pollCommunityUpdates = async (req, res) => {
+  try {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    if (!req.userId) {
+      return res.status(401).json({ success: false, error: 'Authentication required' });
+    }
+
+    const community = await Community.findById(req.params.id).lean();
+    if (!community) {
+      return res.status(404).json({ success: false, error: 'Community not found' });
+    }
+
+    const memberRecord = await CommunityMember.findOne({
+      community_id: community._id,
+      user_id: req.userId,
+    }).lean();
+
+    const isMember = !!memberRecord;
+    const isAdmin = String(community.created_by) === String(req.userId) || memberRecord?.role === 'admin';
+    const sinceSeq = Number.parseInt(String(req.query.since || '0'), 10) || 0;
+    const subscriber = { userId: req.userId, isMember, isAdmin };
+
+    const missed = getCommunityEventsSince(community._id, sinceSeq, subscriber);
+    if (missed.length > 0) {
+      return res.json({
+        success: true,
+        seq: missed[missed.length - 1].seq,
+        events: missed,
+      });
+    }
+
+    let settled = false;
+    let cleanup = () => {};
+    const finish = (events, seq) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (!res.headersSent) {
+        res.json({ success: true, seq, events });
+      }
+    };
+
+    const timer = setTimeout(() => {
+      finish([], Math.max(sinceSeq, getLatestCommunitySeq()));
+    }, 25000);
+
+    cleanup = addCommunityWaiter(community._id, {
+      userId: req.userId,
+      isMember,
+      isAdmin,
+      timer,
+      resolve: finish,
+    });
+
+    req.on('close', () => {
+      if (!settled) {
+        settled = true;
+        cleanup();
+      }
+    });
+  } catch (error) {
+    console.error('Error polling community updates:', error);
+    if (!res.headersSent) {
+      res.status(500).json({ success: false, error: 'Failed to poll community updates' });
+    }
   }
 };
 

@@ -14,7 +14,8 @@ import {
   addMember,
   removeMember,
   updateCommunity,
-  updateMemberRole
+  updateMemberRole,
+  pollCommunityUpdates
 } from '../controllers/communityController.js';
 import { authMiddleware } from '../middleware/index.js';
 
@@ -32,6 +33,7 @@ const postRateLimiter = rateLimit({
 });
 
 router.get('/', authMiddleware, getAllCommunities);
+router.get('/:id/updates', authMiddleware, pollCommunityUpdates);
 router.get('/:id', authMiddleware, getCommunityById);
 router.post('/', authMiddleware, createCommunity);
 router.post('/:id/join', authMiddleware, joinCommunity);

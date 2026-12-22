@@ -5,7 +5,7 @@
 
 import { encryptionService } from './encryptionService';
 
-const VITE_API_URL = import.meta.env.VITE_API_URL || (import.meta.env.PROD ? 'https://abstracts-researchhub.onrender.com' : '');
+const VITE_API_URL = import.meta.env.VITE_API_URL ?? (import.meta.env.PROD ? 'https://abstracts-researchhub.onrender.com' : '');
 export const BASE_URL = VITE_API_URL ? `${VITE_API_URL.replace(/\/$/, '')}/api` : '/api';
 
 if (import.meta.env.DEV) {
@@ -373,6 +373,76 @@ export const communityApi = {
     }),
   removeMember: (communityId: string, userId: string) =>
     request<void>(`/community/${communityId}/members/${userId}`, { method: 'DELETE' }),
+  subscribe: (
+    communityId: string,
+    handlers: {
+      onPostCreated?: (post: CommunityPost) => void;
+      onPostDeleted?: (postId: string) => void;
+      onJoinRequest?: () => void;
+      onMembersChanged?: () => void;
+      onMembershipUpdated?: (status: string) => void;
+      onCommunityUpdated?: (updates: { cover_photo?: string; link?: string; guidelines_link?: string }) => void;
+    },
+    signal: AbortSignal,
+    initialSeq = 0
+  ) => {
+    const dispatchEvent = async (eventName: string, data: any) => {
+      if (!data) return;
+
+      if (eventName === 'post_created' && data?.post) {
+        const [decrypted] = await encryptionService.decryptCommunityPosts([data.post], communityId);
+        if (!signal.aborted && decrypted) handlers.onPostCreated?.(decrypted);
+      } else if (eventName === 'post_deleted' && data?.postId) {
+        handlers.onPostDeleted?.(data.postId);
+      } else if (eventName === 'join_request') {
+        handlers.onJoinRequest?.();
+      } else if (eventName === 'members_changed') {
+        handlers.onMembersChanged?.();
+      } else if (eventName === 'membership_updated') {
+        handlers.onMembershipUpdated?.(data?.status || '');
+      } else if (eventName === 'community_updated') {
+        handlers.onCommunityUpdated?.(data);
+      }
+    };
+
+    const connect = async () => {
+      let sinceSeq = initialSeq;
+      while (!signal.aborted) {
+        try {
+          const token = localStorage.getItem('token');
+          const res = await fetch(`${BASE_URL}/community/${communityId}/updates?since=${sinceSeq}`, {
+            cache: 'no-store',
+            credentials: 'include',
+            headers: {
+              ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            },
+            signal,
+          });
+
+          if (!res.ok) {
+            if ([401, 403, 404].includes(res.status)) return;
+            throw new Error(`Updates failed with status ${res.status}`);
+          }
+
+          const json = await res.json();
+          if (typeof json?.seq === 'number' && json.seq > sinceSeq) {
+            sinceSeq = json.seq;
+          }
+          if (Array.isArray(json?.events)) {
+            for (const ev of json.events) {
+              if (signal.aborted) return;
+              await dispatchEvent(ev.event, ev.data);
+            }
+          }
+        } catch (err: any) {
+          if (signal.aborted || err?.name === 'AbortError') return;
+          await new Promise(resolve => setTimeout(resolve, 3000));
+        }
+      }
+    };
+
+    void connect();
+  },
 };
 
 // ─── External Paper Search ────────────────────────────────────────────────────

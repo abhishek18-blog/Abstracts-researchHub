@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Users, Search, Plus, X, Globe, MessageSquare, BookOpen, Loader2,
   LogIn, LogOut, Heart, Trash2, Send, ChevronLeft, Sparkles, Lock,
@@ -30,6 +30,38 @@ const SUBJECT_ICONS: Record<string, string> = {
   'Quantum Computing': '⚛️',
   'Other': '🔬',
 };
+
+function sortPostsChronologically(posts: CommunityPost[] = []): CommunityPost[] {
+  return [...posts].sort((a, b) => {
+    const ta = a.created_at ? new Date(a.created_at).getTime() : 0;
+    const tb = b.created_at ? new Date(b.created_at).getTime() : 0;
+    return ta - tb;
+  });
+}
+
+function formatMessageTime(isoDate?: string): { short: string; full: string } {
+  if (!isoDate) return { short: '', full: '' };
+  const date = new Date(isoDate);
+  if (Number.isNaN(date.getTime())) return { short: '', full: '' };
+
+  const timeStr = date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const now = new Date();
+  const isToday = date.toDateString() === now.toDateString();
+
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  const isYesterday = date.toDateString() === yesterday.toDateString();
+
+  let short = timeStr;
+  if (isYesterday) {
+    short = `Yesterday, ${timeStr}`;
+  } else if (!isToday) {
+    const dateStr = date.toLocaleDateString([], { month: 'short', day: 'numeric' });
+    short = `${dateStr}, ${timeStr}`;
+  }
+
+  return { short, full: date.toLocaleString() };
+}
 
 /* ─────────────────────────────────────────────────────────────────────── */
 
@@ -76,6 +108,7 @@ export function CommunityView({ onPaperSelect }: CommunityViewProps) {
   // ✅ NEW: shows a spinner in the feed while posts are still loading from the server.
   // Prevents the "No posts yet" message from flashing before posts actually arrive.
   const [cardLoading, setCardLoading] = useState(false);
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
   const fetchCommunities = useCallback(async () => {
     setLoading(true);
@@ -94,6 +127,73 @@ export function CommunityView({ onPaperSelect }: CommunityViewProps) {
 
   useEffect(() => { fetchCommunities(); }, [fetchCommunities]);
 
+  // Keep selected community feed, join requests, and membership synced in real time via SSE
+  useEffect(() => {
+    const communityId = selected?.id;
+    if (!communityId || !currentUser) return;
+
+    const controller = new AbortController();
+    const refreshCommunitySilently = async () => {
+      try {
+        const res = await communityApi.getById(communityId);
+        if (controller.signal.aborted) return;
+        const normalized = { ...res.data, posts: sortPostsChronologically(res.data.posts) };
+        setSelected(prev => (prev?.id === communityId ? normalized : prev));
+        setCommunities(prev => prev.map(c => (c.id === communityId ? { ...c, ...normalized } : c)));
+        if (normalized.is_private) {
+          communityApi.getJoinRequests(communityId)
+            .then(r => { if (!controller.signal.aborted) setRequests(r.data); })
+            .catch(() => {});
+        }
+      } catch {
+        // Ignore transient refresh errors
+      }
+    };
+
+    communityApi.subscribe(
+      communityId,
+      {
+        onPostCreated: (post) => {
+          setSelected(prev => {
+            if (!prev || prev.id !== communityId) return prev;
+            const existing = prev.posts || [];
+            if (existing.some(p => p.id === post.id)) return prev;
+            return { ...prev, posts: sortPostsChronologically([...existing, post]), postCount: prev.postCount + 1 };
+          });
+        },
+        onPostDeleted: (postId) => {
+          setSelected(prev => {
+            if (!prev || prev.id !== communityId) return prev;
+            const existing = prev.posts || [];
+            if (!existing.some(p => p.id === postId)) return prev;
+            return {
+              ...prev,
+              posts: existing.filter(p => p.id !== postId),
+              postCount: Math.max(0, prev.postCount - 1),
+            };
+          });
+        },
+        onJoinRequest: () => {
+          communityApi.getJoinRequests(communityId)
+            .then(r => { if (!controller.signal.aborted) setRequests(r.data); })
+            .catch(() => {});
+        },
+        onMembersChanged: refreshCommunitySilently,
+        onMembershipUpdated: refreshCommunitySilently,
+        onCommunityUpdated: (updates) => {
+          setSelected(prev => (prev?.id === communityId ? { ...prev, ...updates } : prev));
+          setCommunities(prev => prev.map(c => (c.id === communityId ? { ...c, ...updates } : c)));
+          if (updates.cover_photo !== undefined) setCardCoverPhoto(updates.cover_photo);
+          if (updates.link !== undefined) setCardLink(updates.link);
+          if (updates.guidelines_link !== undefined) setGuidelinesLink(updates.guidelines_link);
+        },
+      },
+      controller.signal
+    );
+
+    return () => controller.abort();
+  }, [selected?.id, currentUser]);
+
   useEffect(() => {
     userApi.getProfile().then(r => setCurrentUser(r.data)).catch(() => { });
     papersApi.getAll().then(r => setLocalPapers(r.data)).catch(() => { });
@@ -104,12 +204,13 @@ export function CommunityView({ onPaperSelect }: CommunityViewProps) {
     if (commId && commId !== 'undefined') {
       setCardLoading(true);
       communityApi.getById(commId).then(res => {
-        setSelected(res.data);
-        setCardCoverPhoto(res.data.cover_photo || '');
-        setCardLink(res.data.link || '');
-        setGuidelinesLink(res.data.guidelines_link || '');
-        if (res.data.is_private) {
-          communityApi.getJoinRequests(res.data.id).then(r => setRequests(r.data)).catch(() => { });
+        const normalized = { ...res.data, posts: sortPostsChronologically(res.data.posts) };
+        setSelected(normalized);
+        setCardCoverPhoto(normalized.cover_photo || '');
+        setCardLink(normalized.link || '');
+        setGuidelinesLink(normalized.guidelines_link || '');
+        if (normalized.is_private) {
+          communityApi.getJoinRequests(normalized.id).then(r => setRequests(r.data)).catch(() => { });
         }
         // Clean up the URL so it doesn't stay in the address bar
         window.history.replaceState({}, '', window.location.pathname);
@@ -126,13 +227,14 @@ export function CommunityView({ onPaperSelect }: CommunityViewProps) {
     setCardLoading(true); // show spinner immediately while fresh data loads
     try {
       const res = await communityApi.getById(community.id);
-      setSelected(res.data);
+      const normalized = { ...res.data, posts: sortPostsChronologically(res.data.posts) };
+      setSelected(normalized);
       // ✅ NEW: pre-fill the edit form with values stored in the database.
       // Previously these were only saved in local state (lost on page refresh).
-      setCardCoverPhoto(res.data.cover_photo || '');
-      setCardLink(res.data.link || '');
-      setGuidelinesLink(res.data.guidelines_link || '');
-      if (res.data.is_private) {
+      setCardCoverPhoto(normalized.cover_photo || '');
+      setCardLink(normalized.link || '');
+      setGuidelinesLink(normalized.guidelines_link || '');
+      if (normalized.is_private) {
         communityApi.getJoinRequests(community.id).then(r => setRequests(r.data)).catch(() => { });
       }
     } catch (err) {
@@ -239,7 +341,12 @@ export function CommunityView({ onPaperSelect }: CommunityViewProps) {
     return postLock.run(async () => {
       try {
         const res = await communityApi.createPost(selected.id, postInput.trim(), attachedPaperIds.length > 0 ? attachedPaperIds : undefined);
-        setSelected(prev => prev ? { ...prev, posts: [res.data, ...(prev.posts || [])], postCount: prev.postCount + 1 } : prev);
+        setSelected(prev => {
+          if (!prev) return prev;
+          const existing = prev.posts || [];
+          if (existing.some(p => p.id === res.data.id)) return prev;
+          return { ...prev, posts: sortPostsChronologically([...existing, res.data]), postCount: prev.postCount + 1 };
+        });
         setPostInput('');
         setAttachedPaperIds([]);
       } catch (err: any) {
@@ -253,7 +360,12 @@ export function CommunityView({ onPaperSelect }: CommunityViewProps) {
     return deletePostLock.run(postId, async () => {
       try {
         await communityApi.deletePost(selected.id, postId);
-        setSelected(prev => prev ? { ...prev, posts: prev.posts?.filter(p => p.id !== postId), postCount: Math.max(0, prev.postCount - 1) } : prev);
+        setSelected(prev => {
+          if (!prev) return prev;
+          const existing = prev.posts || [];
+          if (!existing.some(p => p.id === postId)) return prev;
+          return { ...prev, posts: existing.filter(p => p.id !== postId), postCount: Math.max(0, prev.postCount - 1) };
+        });
       } catch (err) { console.error(err); }
     });
   };
@@ -302,10 +414,18 @@ export function CommunityView({ onPaperSelect }: CommunityViewProps) {
           // Re-fetch the entire community to instantly pull down the fresh members list
           // and add the newly approved user to the UI without requiring a page refresh
           const res = await communityApi.getById(selected.id);
-          setSelected(res.data);
+          setSelected({ ...res.data, posts: sortPostsChronologically(res.data.posts) });
         }
       } catch (err) { console.error(err); }
     });
+
+  const lastPostId = selected?.posts?.length ? selected.posts[selected.posts.length - 1]?.id : undefined;
+
+  // Scroll to the newest message at the bottom when opening a community or receiving a new message
+  useEffect(() => {
+    if (!selected?.id || cardLoading) return;
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [selected?.id, cardLoading, lastPostId]);
 
   if (selected) {
     const adminMember = selected.members?.find(m => m.id === selected.created_by || m.role === 'admin');
@@ -354,6 +474,7 @@ export function CommunityView({ onPaperSelect }: CommunityViewProps) {
                   />
                 ))
               )}
+              <div ref={messagesEndRef} />
             </div>
 
             {/* Floating Post Composer */}
@@ -880,6 +1001,7 @@ function PostCard({ post, currentUser, deleting = false, onDelete, onPaperSelect
   // But the old backend on Render/Vercel might still send 'paper' (a single object).
   // We handle both cases here so paper attachments show up on cloud deploys too.
   const attachedPapers = post.papers?.length ? post.papers : (post.paper ? [post.paper] : []);
+  const timestamp = formatMessageTime(post.created_at);
 
   return (
     <div className="bg-card border border-border/60 rounded-[28px] p-5 shadow-sm">
@@ -941,6 +1063,18 @@ function PostCard({ post, currentUser, deleting = false, onDelete, onPaperSelect
 
       {/* Content */}
       <p className={`text-[15px] text-foreground whitespace-pre-wrap leading-relaxed ${attachedPapers.length > 0 ? 'mb-4' : ''}`}>{post.content}</p>
+
+      {/* Timestamp under message (WhatsApp style) */}
+      {timestamp.short && (
+        <div className={`flex justify-end ${attachedPapers.length > 0 ? 'mb-3 -mt-2' : 'mt-2'}`}>
+          <span
+            className="text-[11px] font-medium text-muted-foreground/80 select-none"
+            title={timestamp.full}
+          >
+            {timestamp.short}
+          </span>
+        </div>
+      )}
 
       {/* Paper Attachment */}
       {attachedPapers.length > 0 && (
